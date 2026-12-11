@@ -1,0 +1,29 @@
+[project]
+name = "hackathon"
+version = "0.1.0"
+description = "Add your description here"
+readme = "README.md"
+
+authors = [
+    { name = "bogdancoste", email = "bogdancoste432@gmail.com" }
+]
+requires-python = ">=3.12,<3.14"
+
+dependencies = [
+    "qdrant-client==1.12.1",
+    "paddlepaddle>=3.2.0",
+    "paddleocr[doc-parser]>=3.8.0",
+    "streamlit>=1.50.0",
+    "fastapi",
+    "ruff>=0.17.7",
+    "langchain-anthropic>=1.9.0",
+    "langchain-deepseek>=1.2.1",
+    "dotenv>=0.9.9",
+]
+
+[project.scripts]
+hackathon = "hackathon:main"
+
+[build-system]
+requires = ["uv_build>=0.13.13,<0.14.0"]
+build-backend = "uv_build"
