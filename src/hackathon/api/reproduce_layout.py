@@ -20,6 +20,7 @@ Usage::
 from __future__ import annotations
 
 import argparse
+import functools
 import json
 import keyword
 import os
@@ -28,6 +29,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 import unicodedata
 from pathlib import Path
 from typing import Any, Literal
@@ -50,11 +52,10 @@ if "PADDLE_PDX_LOCAL_FONT_FILE_PATH" not in os.environ:
             os.environ["PADDLE_PDX_LOCAL_FONT_FILE_PATH"] = str(font_path)
             break
 
-import cv2
-import numpy as np
-from paddleocr import PPStructureV3
 from PIL import Image
 from pydantic import BaseModel, Field, create_model
+
+PIPELINE_LOCK = threading.Lock()
 
 LAYOUT_MODEL = "PP-DocLayout-M"
 TEXT_DETECTION_MODEL = "PP-OCRv5_mobile_det"
@@ -183,8 +184,10 @@ def convert_to_pdf(source: Path, output_dir: Path) -> Path:
             ) from word_error
 
 
-def build_pipeline() -> PPStructureV3:
+def build_pipeline() -> Any:
     """Load the same models cached by ``download_models.py``."""
+    from paddleocr import PPStructureV3
+
     return PPStructureV3(
         layout_detection_model_name=LAYOUT_MODEL,
         text_detection_model_name=TEXT_DETECTION_MODEL,
@@ -197,6 +200,12 @@ def build_pipeline() -> PPStructureV3:
         use_seal_recognition=False,
         use_region_detection=False,
     )
+
+
+@functools.lru_cache(maxsize=1)
+def get_pipeline() -> Any:
+    """Return a cached singleton PP-StructureV3 pipeline for API requests."""
+    return build_pipeline()
 
 
 def _slugify_label(label: str) -> str:
@@ -285,6 +294,9 @@ def _write_image(image: Any, path: Path) -> None:
     if isinstance(image, Image.Image):
         image.save(path)
     else:
+        import cv2
+        import numpy as np
+
         cv2.imwrite(str(path), np.asarray(image))
 
 

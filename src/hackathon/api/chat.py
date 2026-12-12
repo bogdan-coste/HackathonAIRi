@@ -4,9 +4,23 @@ from fastapi import APIRouter
 
 from ..chatbot import active_provider, generate_reply
 from .auth import CurrentUserId
-from .schemas import ChatRequest, ChatResponse
+from .schemas import ChatRequest, ChatResponse, ChatStatusResponse
 
 router = APIRouter(prefix="/chat", tags=["chat"])
+
+
+@router.get(
+    "/status",
+    response_model=ChatStatusResponse,
+    summary="Check active chatbot provider",
+)
+def chat_status(_user_id: CurrentUserId) -> ChatStatusResponse:
+    """Return whether the chatbot is backed by an LLM provider or local fallback."""
+    provider = active_provider()
+    return ChatStatusResponse(
+        provider=provider,
+        mode="llm" if provider is not None else "fallback",
+    )
 
 
 @router.post("", response_model=ChatResponse, summary="Ask the assistant")

@@ -30,6 +30,22 @@ class Role(StrEnum):
     PARTICIPANT = "PARTICIPANT"
 
 
+class DocumentType(StrEnum):
+    CONTRACT = "CONTRACT"
+    FISA_VOLUNTARIAT = "FISA_VOLUNTARIAT"
+    FISA_PROTECTIE = "FISA_PROTECTIE"
+    CERTIFICAT = "CERTIFICAT"
+    RAPORT_ACTIVITATE = "RAPORT_ACTIVITATE"
+
+
+class ContractStatus(StrEnum):
+    DRAFT = "DRAFT"
+    GENERATED = "GENERATED"
+    SIGNED = "SIGNED"
+    ACTIVE = "ACTIVE"
+    ENDED = "ENDED"
+
+
 def branch_value(branch: Branch | str | None) -> str:
     """Store ``None`` as an empty branch, meaning "all branches"."""
     if branch is None or branch == "":

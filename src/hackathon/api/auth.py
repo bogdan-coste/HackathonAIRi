@@ -7,11 +7,13 @@ from typing import Annotated
 from fastapi import APIRouter, Depends, HTTPException, Response, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 
-from . import security, validation
+from . import security, seed, validation
 from .config import settings
 from .database import get_db, utcnow
 from .domain import Role, list_user_roles, log_audit, user_has_role
 from .schemas import (
+    DemoLoginRequest,
+    DemoUserPublic,
     LoginRequest,
     SignupRequest,
     TokenResponse,
@@ -107,6 +109,21 @@ def require_role(role: Role):
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,
                 detail=f"Requires role {role.value}.",
+            )
+        return user
+
+    return dependency
+
+
+def require_any_role(*roles: Role):
+    """Dependency factory that requires at least one of the specified roles."""
+
+    def dependency(user: CurrentUser, db: DbConnection) -> sqlite3.Row:
+        if not any(user_has_role(db, user["id"], role) for role in roles):
+            allowed = ", ".join(role.value for role in roles)
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail=f"Requires one of roles: {allowed}.",
             )
         return user
 
@@ -280,3 +297,82 @@ def logout(
         )
         db.commit()
     return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+def _require_demo_mode() -> None:
+    if not settings.demo_mode:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Demo login is disabled.",
+        )
+
+
+def _demo_emails() -> set[str]:
+    return {account.email.lower() for account in seed._accounts()}
+
+
+@router.get(
+    "/demo-users",
+    response_model=list[DemoUserPublic],
+    summary="List seeded demo accounts for quick login",
+)
+def list_demo_users(db: DbConnection) -> list[DemoUserPublic]:
+    _require_demo_mode()
+    emails = sorted(_demo_emails())
+    placeholders = ", ".join("?" for _ in emails)
+    rows = db.execute(
+        f'SELECT * FROM "User" WHERE LOWER(email) IN ({placeholders}) ORDER BY id',
+        emails,
+    ).fetchall()
+    return [
+        DemoUserPublic(
+            id=row["id"],
+            email=row["email"],
+            name=row["name"],
+            username=row["username"],
+            branch=row["branch"] or None,
+            roles=[
+                UserRolePublic(**role)
+                for role in list_user_roles(db, row["id"])
+            ],
+            is_minor=bool(row["is_minor"]),
+        )
+        for row in rows
+    ]
+
+
+@router.post(
+    "/demo-login",
+    response_model=TokenResponse,
+    summary="Log in as a seeded demo user without a password (demo mode only)",
+)
+def demo_login(
+    payload: DemoLoginRequest,
+    db: DbConnection,
+) -> TokenResponse:
+    _require_demo_mode()
+    row = db.execute(
+        'SELECT * FROM "User" WHERE username = ? OR email = ? LIMIT 1',
+        (payload.username, payload.username),
+    ).fetchone()
+    if row is None or row["email"].lower() not in _demo_emails():
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Demo account not found. Run `uv run python -m hackathon.api.seed` first.",
+        )
+
+    token, expires_at = _create_session(db, row["id"])
+    log_audit(
+        db,
+        actor_id=row["id"],
+        action="user.demo_logged_in",
+        entity="User",
+        entity_id=row["id"],
+        details={"username": row["username"]},
+        commit=True,
+    )
+    return TokenResponse(
+        access_token=token,
+        expires_at=expires_at,
+        user=user_from_row(db, row),
+    )

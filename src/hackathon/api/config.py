@@ -28,12 +28,25 @@ def _origins_env(name: str, default: str) -> tuple[str, ...]:
     return origins or ("*",)
 
 
+def _bool_env(name: str, default: bool) -> bool:
+    raw = os.getenv(name)
+    if raw is None or raw.strip() == "":
+        return default
+    normalized = raw.strip().lower()
+    if normalized in {"1", "true", "yes", "on"}:
+        return True
+    if normalized in {"0", "false", "no", "off"}:
+        return False
+    raise RuntimeError(f"{name} must be a boolean, got {raw!r}")
+
+
 @dataclass(frozen=True)
 class Settings:
     database_path: Path
     session_ttl_days: int
     minimum_signup_age: int
     allowed_origins: tuple[str, ...]
+    demo_mode: bool
 
 
 def load_settings() -> Settings:
@@ -42,6 +55,7 @@ def load_settings() -> Settings:
         session_ttl_days=_int_env("SESSION_TTL_DAYS", 7, minimum=1),
         minimum_signup_age=_int_env("MINIMUM_SIGNUP_AGE", 18, minimum=0),
         allowed_origins=_origins_env("ALLOWED_ORIGINS", "*"),
+        demo_mode=_bool_env("DEMO_MODE", True),
     )
 
 

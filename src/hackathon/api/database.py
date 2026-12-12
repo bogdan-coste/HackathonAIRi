@@ -80,12 +80,110 @@ CREATE TABLE IF NOT EXISTS sessions (
     expires_at  TEXT NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS "DocumentTemplate" (
+    id              INTEGER PRIMARY KEY AUTOINCREMENT,
+    docType         TEXT NOT NULL CHECK (
+                        docType IN (
+                            'CONTRACT', 'FISA_VOLUNTARIAT', 'FISA_PROTECTIE',
+                            'CERTIFICAT', 'RAPORT_ACTIVITATE'
+                        )
+                    ),
+    version         INTEGER NOT NULL,
+    title           TEXT NOT NULL,
+    description     TEXT NOT NULL DEFAULT '',
+    filePath        TEXT NOT NULL,
+    sha256Hash      TEXT NOT NULL,
+    isCustomUpload  INTEGER NOT NULL DEFAULT 0,
+    isActive        INTEGER NOT NULL DEFAULT 1,
+    uploadedBy      INTEGER REFERENCES "User"(id) ON DELETE SET NULL,
+    createdAt       TEXT NOT NULL,
+    UNIQUE (docType, version)
+);
+
+CREATE TABLE IF NOT EXISTS "RegistryCounter" (
+    year        INTEGER PRIMARY KEY,
+    lastNumber  INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE TABLE IF NOT EXISTS "GeneratedDocument" (
+    id                  INTEGER PRIMARY KEY AUTOINCREMENT,
+    userId              INTEGER NOT NULL REFERENCES "User"(id) ON DELETE CASCADE,
+    templateId          INTEGER NOT NULL REFERENCES "DocumentTemplate"(id),
+    templateVersion     INTEGER NOT NULL,
+    docType             TEXT NOT NULL,
+    registryYear        INTEGER NOT NULL,
+    registrySequence    INTEGER NOT NULL,
+    registryNumber      TEXT NOT NULL UNIQUE,
+    contractDocumentId  INTEGER REFERENCES "GeneratedDocument"(id) ON DELETE SET NULL,
+    filePath            TEXT NOT NULL,
+    sha256Hash          TEXT NOT NULL,
+    status              TEXT NOT NULL DEFAULT 'GENERATED' CHECK (
+                            status IN ('DRAFT', 'GENERATED', 'SIGNED', 'ACTIVE', 'ENDED')
+                        ),
+    createdBy           INTEGER REFERENCES "User"(id) ON DELETE SET NULL,
+    createdAt           TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS "VolunteerHours" (
+    id                      INTEGER PRIMARY KEY AUTOINCREMENT,
+    userId                  INTEGER NOT NULL REFERENCES "User"(id) ON DELETE CASCADE,
+    activityDate            TEXT NOT NULL,
+    hours                   REAL NOT NULL CHECK (hours > 0),
+    activityDescription     TEXT NOT NULL,
+    responsibilities        TEXT NOT NULL DEFAULT '',
+    competenciesAcquired    TEXT NOT NULL DEFAULT '',
+    evaluation              TEXT NOT NULL DEFAULT '',
+    loggedBy                INTEGER REFERENCES "User"(id) ON DELETE SET NULL,
+    createdAt               TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS "ParentalConsent" (
+    id              INTEGER PRIMARY KEY AUTOINCREMENT,
+    userId          INTEGER NOT NULL UNIQUE REFERENCES "User"(id) ON DELETE CASCADE,
+    parentName      TEXT NOT NULL,
+    parentCnp       TEXT NOT NULL DEFAULT '',
+    parentContact   TEXT NOT NULL DEFAULT '',
+    consentGiven    INTEGER NOT NULL DEFAULT 0,
+    consentAt       TEXT,
+    recordedBy      INTEGER REFERENCES "User"(id) ON DELETE SET NULL
+);
+
+CREATE TABLE IF NOT EXISTS "PolicySetting" (
+    key         TEXT PRIMARY KEY,
+    value       TEXT NOT NULL,
+    updatedBy   INTEGER REFERENCES "User"(id) ON DELETE SET NULL,
+    updatedAt   TEXT NOT NULL
+);
+
+CREATE VIRTUAL TABLE IF NOT EXISTS "DocumentSearchIndex" USING fts5(
+    documentId UNINDEXED,
+    registryNumber,
+    docType,
+    volunteerName,
+    branch,
+    content,
+    tokenize = 'unicode61 remove_diacritics 2'
+);
+
 CREATE INDEX IF NOT EXISTS idx_sessions_user_id ON sessions(user_id);
 CREATE INDEX IF NOT EXISTS idx_user_roles_user_id ON "UserRole"(userId);
 CREATE INDEX IF NOT EXISTS idx_audit_log_created_at ON "AuditLog"(createdAt);
 CREATE INDEX IF NOT EXISTS idx_point_transactions_user_id
     ON "PointTransaction"(userId);
+CREATE INDEX IF NOT EXISTS idx_document_template_active
+    ON "DocumentTemplate"(docType, isActive);
+CREATE INDEX IF NOT EXISTS idx_generated_document_user_id
+    ON "GeneratedDocument"(userId);
+CREATE INDEX IF NOT EXISTS idx_volunteer_hours_user_id
+    ON "VolunteerHours"(userId);
 """
+
+DEFAULT_POLICY_SETTINGS: tuple[tuple[str, str], ...] = (
+    ("min_volunteer_age", "14"),
+    ("parental_consent_under_age", "18"),
+    ("gdpr_account_consent_under_age", "16"),
+    ("termination_notice_days", "15"),
+)
 
 
 def utcnow() -> datetime:
@@ -134,6 +232,18 @@ def _migrate_legacy_schema(conn: sqlite3.Connection) -> None:
         conn.execute('ALTER TABLE "User" ADD COLUMN branch TEXT')
 
 
+def _seed_default_policies(conn: sqlite3.Connection) -> None:
+    now = utcnow().isoformat()
+    for key, value in DEFAULT_POLICY_SETTINGS:
+        conn.execute(
+            """
+            INSERT OR IGNORE INTO "PolicySetting" (key, value, updatedAt)
+            VALUES (?, ?, ?)
+            """,
+            (key, value, now),
+        )
+
+
 def init_db() -> None:
     settings.database_path.parent.mkdir(parents=True, exist_ok=True)
     conn = connect()
@@ -141,6 +251,7 @@ def init_db() -> None:
         conn.execute("PRAGMA journal_mode = WAL")
         _migrate_legacy_schema(conn)
         conn.executescript(SCHEMA)
+        _seed_default_policies(conn)
         conn.commit()
     finally:
         conn.close()

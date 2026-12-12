@@ -15,6 +15,7 @@ from .domain import (
     award_points,
     branch_value,
     log_audit,
+    points_balance,
 )
 from .schemas import (
     AuditLogPublic,
@@ -22,6 +23,7 @@ from .schemas import (
     AwardPointsResponse,
     PointTransactionPublic,
     RoleAssignment,
+    UserPointsResponse,
     UserPublic,
     UserRolePublic,
 )
@@ -51,6 +53,53 @@ def _audit_from_row(row: sqlite3.Row) -> AuditLogPublic:
 def list_users(admin: AdminUser, db: DbConnection) -> list[UserPublic]:
     rows = db.execute('SELECT * FROM "User" ORDER BY id').fetchall()
     return [user_from_row(db, row) for row in rows]
+
+
+@router.get(
+    "/users/{user_id}",
+    response_model=UserPublic,
+    summary="Get a single user by ID",
+)
+def get_user(
+    user_id: int,
+    admin: AdminUser,
+    db: DbConnection,
+) -> UserPublic:
+    row = db.execute('SELECT * FROM "User" WHERE id = ?', (user_id,)).fetchone()
+    if row is None:
+        raise HTTPException(status_code=404, detail="User not found.")
+    return user_from_row(db, row)
+
+
+@router.get(
+    "/users/{user_id}/points",
+    response_model=UserPointsResponse,
+    summary="Get a user's point balance and transactions",
+)
+def get_user_points(
+    user_id: int,
+    admin: AdminUser,
+    db: DbConnection,
+    limit: int = Query(default=100, ge=1, le=500),
+) -> UserPointsResponse:
+    target = db.execute('SELECT 1 FROM "User" WHERE id = ?', (user_id,)).fetchone()
+    if target is None:
+        raise HTTPException(status_code=404, detail="User not found.")
+
+    rows = db.execute(
+        """
+        SELECT * FROM "PointTransaction"
+        WHERE userId = ?
+        ORDER BY id DESC
+        LIMIT ?
+        """,
+        (user_id, limit),
+    ).fetchall()
+    return UserPointsResponse(
+        userId=user_id,
+        balance=points_balance(db, user_id),
+        transactions=[PointTransactionPublic(**dict(row)) for row in rows],
+    )
 
 
 @router.post(

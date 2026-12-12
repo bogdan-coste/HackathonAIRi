@@ -9,7 +9,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator, model_valida
 
 from . import validation
 from .config import settings
-from .domain import Branch, Role
+from .domain import Branch, ContractStatus, DocumentType, Role
 
 
 class SignupRequest(BaseModel):
@@ -269,3 +269,191 @@ class AwardPointsRequest(BaseModel):
 class AwardPointsResponse(BaseModel):
     transaction: PointTransactionPublic
     created: bool
+
+
+class UserPointsResponse(BaseModel):
+    userId: int
+    balance: int
+    transactions: list[PointTransactionPublic]
+
+
+class DemoUserPublic(BaseModel):
+    """Non-PII summary of a seeded demo account for the 'Login as...' switcher."""
+
+    id: int
+    email: str
+    name: str
+    username: str
+    branch: Branch | None
+    roles: list[UserRolePublic] = Field(default_factory=list)
+    is_minor: bool
+
+
+class DemoLoginRequest(BaseModel):
+    model_config = ConfigDict(str_strip_whitespace=True, extra="forbid")
+
+    username: str = Field(
+        min_length=1,
+        max_length=254,
+        description="Demo account username or email address.",
+        examples=["responsabil.voluntari"],
+    )
+
+
+class ChatStatusResponse(BaseModel):
+    provider: str | None = None
+    mode: Literal["llm", "fallback"]
+
+
+class MetaConfigResponse(BaseModel):
+    branches: list[Branch]
+    roles: list[Role]
+    minimum_signup_age: int
+    demo_mode: bool
+
+
+class HealthResponse(BaseModel):
+    status: Literal["ok"]
+    database: Literal["ok"]
+
+
+class LayoutPageSummary(BaseModel):
+    page: int
+    blocks_count: int
+    fields_schema: dict[str, Any] | None = None
+    layout_url: str
+    markdown_url: str
+    schema_url: str
+    validate_url: str
+    images: dict[str, str] = Field(default_factory=dict)
+
+
+class LayoutAnalyzeResponse(BaseModel):
+    document_id: str
+    filename: str
+    pages_count: int
+    pages: list[LayoutPageSummary]
+
+
+class LayoutValidationResponse(BaseModel):
+    valid: Literal[True] = True
+    data: dict[str, Any]
+
+
+class DocumentTemplatePublic(BaseModel):
+    id: int
+    docType: DocumentType
+    version: int
+    title: str
+    description: str
+    sha256Hash: str
+    isCustomUpload: bool
+    isActive: bool
+    uploadedBy: int | None
+    createdAt: datetime
+    downloadUrl: str
+
+
+class GenerateDocumentRequest(BaseModel):
+    model_config = ConfigDict(str_strip_whitespace=True, extra="forbid")
+
+    docType: DocumentType
+    userId: int | None = Field(
+        default=None,
+        description="Target user ID. Omit to generate for the currently logged-in user.",
+    )
+    includeAnnexes: bool = Field(
+        default=True,
+        description=(
+            "For CONTRACT, also generates FISA_VOLUNTARIAT and FISA_PROTECTIE. "
+            "For CERTIFICAT, also generates RAPORT_ACTIVITATE."
+        ),
+    )
+    activitiesSummary: str | None = Field(default=None, max_length=1000)
+    competencies: str | None = Field(default=None, max_length=500)
+    coordinatorName: str | None = Field(default=None, max_length=120)
+
+
+class GeneratedDocumentPublic(BaseModel):
+    id: int
+    userId: int
+    userName: str
+    templateId: int
+    templateVersion: int
+    docType: DocumentType
+    registryYear: int
+    registrySequence: int
+    registryNumber: str
+    contractDocumentId: int | None
+    sha256Hash: str
+    status: ContractStatus
+    createdBy: int | None
+    createdAt: datetime
+    downloadUrl: str
+
+
+class DocumentSearchResult(GeneratedDocumentPublic):
+    rank: float
+    snippet: str
+
+
+class VolunteerHoursRequest(BaseModel):
+    model_config = ConfigDict(str_strip_whitespace=True, extra="forbid")
+
+    activityDate: date
+    hours: float = Field(gt=0, le=500)
+    activityDescription: str = Field(min_length=3, max_length=500)
+    responsibilities: str = Field(default="", max_length=500)
+    competenciesAcquired: str = Field(default="", max_length=500)
+    evaluation: str = Field(default="", max_length=500)
+
+
+class VolunteerHoursPublic(BaseModel):
+    id: int
+    userId: int
+    activityDate: date
+    hours: float
+    activityDescription: str
+    responsibilities: str
+    competenciesAcquired: str
+    evaluation: str
+    loggedBy: int | None
+    createdAt: datetime
+
+
+class VolunteerHoursSummary(BaseModel):
+    userId: int
+    totalHours: float
+    entries: list[VolunteerHoursPublic]
+
+
+class ParentalConsentRequest(BaseModel):
+    model_config = ConfigDict(str_strip_whitespace=True, extra="forbid")
+
+    parentName: str = Field(min_length=3, max_length=120)
+    parentCnp: str = Field(default="", max_length=13)
+    parentContact: str = Field(default="", max_length=120)
+    consentGiven: bool = True
+
+
+class ParentalConsentPublic(BaseModel):
+    userId: int
+    parentName: str
+    parentCnp: str
+    parentContact: str
+    consentGiven: bool
+    consentAt: datetime | None
+    recordedBy: int | None
+
+
+class PolicySettingPublic(BaseModel):
+    key: str
+    value: str
+    updatedBy: int | None
+    updatedAt: datetime
+
+
+class PolicySettingUpdate(BaseModel):
+    model_config = ConfigDict(str_strip_whitespace=True, extra="forbid")
+
+    value: str = Field(min_length=1, max_length=100)
