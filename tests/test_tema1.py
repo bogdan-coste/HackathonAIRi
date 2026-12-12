@@ -102,7 +102,8 @@ class Tema1AcceptanceTests(unittest.TestCase):
         )
         self.assertEqual(r_gen.status_code, 201, r_gen.text)
         docs = r_gen.json()
-        self.assertEqual(len(docs), 3)
+        # 1 bundled multi-page PDF (Contract + Annex 1 + Annex 2) with 1 registry number
+        self.assertEqual(len(docs), 1)
         contract = docs[0]
         self.assertEqual(contract["registrySequence"], 1)
         self.assertTrue(contract["registryNumber"].endswith("/001"))
@@ -111,7 +112,29 @@ class Tema1AcceptanceTests(unittest.TestCase):
         contract_text = extract_pdf_text(contract_pdf)
         self.assertIn("Ana Popescu", contract_text)
         self.assertIn("2990101123457", contract_text)
+        self.assertIn("FIȘA DE VOLUNTARIAT", contract_text)
+        self.assertIn("FIȘA DE PROTECȚIE", contract_text)
         self.assertIn(contract["registryNumber"], contract_text)
+
+        # Duplicate active contract is blocked (409) unless allowDuplicate=True
+        self.assertEqual(
+            self.client.post(
+                "/documents/generate",
+                headers=resp_h,
+                json={"docType": "CONTRACT", "userId": ana["id"]},
+            ).status_code,
+            409,
+        )
+
+        # Certificate with 0 hours is blocked (400)
+        self.assertEqual(
+            self.client.post(
+                "/documents/generate",
+                headers=coord_h,
+                json={"docType": "CERTIFICAT", "userId": ana["id"]},
+            ).status_code,
+            400,
+        )
 
         # 2. Acceptance Test #2: Coordonator logs 10 hours; certificate shows 10 hours & contract number
         r_hrs = self.client.post(
@@ -133,9 +156,12 @@ class Tema1AcceptanceTests(unittest.TestCase):
             json={"docType": "CERTIFICAT", "userId": ana["id"], "includeAnnexes": True},
         )
         self.assertEqual(r_cert.status_code, 201, r_cert.text)
+        self.assertEqual(len(r_cert.json()), 1)
+        self.assertEqual(r_cert.json()[0]["registrySequence"], 2)
         cert_pdf = self.client.get(r_cert.json()[0]["downloadUrl"], headers=coord_h).content
         cert_text = extract_pdf_text(cert_pdf)
         self.assertIn("10 ore", cert_text)
+        self.assertIn("RAPORT DE ACTIVITATE", cert_text)
         self.assertIn(contract["registryNumber"], cert_text)
 
         # 3. Acceptance Test #3: 17-year-old minor blocked until parental consent
@@ -237,9 +263,28 @@ class Tema1AcceptanceTests(unittest.TestCase):
             headers=coord_h,
         )
         self.assertEqual(r_search.status_code, 200, r_search.text)
-        # Both Contract and Fișa de voluntariat include activitiesSummary
-        self.assertEqual(len(r_search.json()), 2)
+        self.assertEqual(len(r_search.json()), 1)
         self.assertIn("<mark>", r_search.json()[0]["snippet"])
+
+        # Custom uploaded PDF body text is also indexed in FTS5
+        r_v2_gen = self.client.post(
+            "/documents/generate",
+            headers=admin_h,
+            json={
+                "docType": "CONTRACT",
+                "userId": ana["id"],
+                "includeAnnexes": False,
+                "allowDuplicate": True,
+            },
+        )
+        self.assertEqual(r_v2_gen.status_code, 201, r_v2_gen.text)
+        r_custom_search = self.client.get(
+            "/documents/search",
+            params={"q": "CUSTOM ADMIN CONTRACT"},
+            headers=admin_h,
+        )
+        self.assertEqual(r_custom_search.status_code, 200, r_custom_search.text)
+        self.assertEqual(len(r_custom_search.json()), 1)
 
         r_hl = self.client.get(
             f"/documents/{contract['id']}/highlight-preview",
@@ -324,6 +369,130 @@ class Tema1AcceptanceTests(unittest.TestCase):
             self.client.post(f"/documents/onboarding/{tok}", json=onboard_payload).status_code,
             404,
         )
+
+    def test_coordinators_and_all_nine_roles(self) -> None:
+        _, admin_h = self._login_demo("admin")
+        _, coord_h = self._login_demo("coordonator.cluj")
+        _, fin_h = self._login_demo("financiar")
+        _, ed_curs_h = self._login_demo("editor.curs")
+        _, ed_stiri_h = self._login_demo("editor.stiri")
+        _, staff_ev_h = self._login_demo("staff.eveniment")
+        _, vol_h = self._login_demo("voluntar")
+        part_u, part_h = self._login_demo("participant")
+
+        # 1. Searchable paginated coordinators list (only coordinator/staff roles)
+        r_coords = self.client.get(
+            "/documents/coordinators",
+            params={"q": "cluj", "limit": 10, "offset": 0},
+            headers=admin_h,
+        )
+        self.assertEqual(r_coords.status_code, 200, r_coords.text)
+        coord_names = [c["name"] for c in r_coords.json()]
+        self.assertIn("Coordonator Cluj", coord_names)
+        self.assertNotIn("Voluntar Example", coord_names)
+
+        # 2. Expenses: VOLUNTAR submits -> COORDONATOR sees masked IBAN & approves -> FINANCIAR sees full IBAN & pays
+        r_exp = self.client.post(
+            "/platform/expenses",
+            headers=vol_h,
+            json={
+                "amount": 120.5,
+                "description": "Materiale atelier",
+                "iban": "RO49AAAA1B31007593840000",
+                "branch": "CLUJ_NAPOCA",
+            },
+        )
+        self.assertEqual(r_exp.status_code, 201, r_exp.text)
+        claim_id = r_exp.json()["id"]
+
+        coord_list = self.client.get("/platform/expenses", headers=coord_h).json()
+        self.assertEqual(coord_list[0]["iban"], "RO49 **** 0000")
+
+        self.assertEqual(
+            self.client.patch(f"/platform/expenses/{claim_id}/approve", headers=coord_h).status_code,
+            200,
+        )
+
+        fin_list = self.client.get("/platform/expenses", headers=fin_h).json()
+        self.assertEqual(fin_list[0]["iban"], "RO49AAAA1B31007593840000")
+        self.assertEqual(
+            self.client.patch(f"/platform/expenses/{claim_id}/pay", headers=fin_h).status_code,
+            200,
+        )
+
+        # Self-approval is blocked (403)
+        r_admin_exp = self.client.post(
+            "/platform/expenses",
+            headers=admin_h,
+            json={"amount": 50, "description": "Test self", "iban": "RO49AAAA1B31007593841111"},
+        )
+        self.assertEqual(
+            self.client.patch(
+                f"/platform/expenses/{r_admin_exp.json()['id']}/approve", headers=admin_h
+            ).status_code,
+            403,
+        )
+
+        # 3. EDITOR_CURS creates course & assigns role; PARTICIPANT completes idempotently (+20 pts)
+        r_crs = self.client.post(
+            "/platform/courses",
+            headers=ed_curs_h,
+            json={"title": "CubeSat 101", "description": "Intro", "branch": "CLUJ_NAPOCA"},
+        )
+        self.assertEqual(r_crs.status_code, 201, r_crs.text)
+        crs_id = r_crs.json()["id"]
+        self.assertEqual(
+            self.client.post(
+                f"/platform/courses/{crs_id}/roles",
+                headers=ed_curs_h,
+                json={"userId": part_u["id"], "courseRole": "STUDENT"},
+            ).status_code,
+            201,
+        )
+        r_done1 = self.client.post(f"/platform/courses/{crs_id}/complete", headers=part_h)
+        r_done2 = self.client.post(f"/platform/courses/{crs_id}/complete", headers=part_h)
+        self.assertTrue(r_done1.json()["created"])
+        self.assertFalse(r_done2.json()["created"])
+
+        # 4. EDITOR_STIRI drafts -> reviews -> publishes news
+        r_news = self.client.post(
+            "/platform/news",
+            headers=ed_stiri_h,
+            json={"title": "ROSPIN-SAT-1 Update", "body": "Lansare programată."},
+        )
+        self.assertEqual(r_news.status_code, 201)
+        art_id = r_news.json()["id"]
+        self.assertEqual(len(self.client.get("/platform/news", headers=part_h).json()), 0)
+        self.client.patch(f"/platform/news/{art_id}/status", headers=ed_stiri_h, json={"status": "PUBLISHED"})
+        self.assertEqual(len(self.client.get("/platform/news", headers=part_h).json()), 1)
+
+        # 5. COORDONATOR creates event; STAFF_EVENIMENT scans QR -> +15 pts idempotently
+        r_ev = self.client.post(
+            "/platform/events",
+            headers=coord_h,
+            json={"title": "Space Meetup", "eventDate": "2026-12-15", "branch": "CLUJ_NAPOCA"},
+        )
+        self.assertEqual(r_ev.status_code, 201)
+        qr = r_ev.json()["qrCode"]
+        r_chk = self.client.post(
+            "/platform/events/checkin",
+            headers=staff_ev_h,
+            json={"qrCode": qr, "userId": part_u["id"]},
+        )
+        self.assertEqual(r_chk.status_code, 200)
+        self.assertTrue(r_chk.json()["pointsAwarded"])
+
+        # 6. PARTICIPANT solves space quiz (+10 pts) -> total balance 20 + 15 + 10 = 45
+        r_q = self.client.post(
+            "/platform/games/space-quiz",
+            headers=part_h,
+            json={"quizId": "legea-78", "answer": "78/2014"},
+        )
+        self.assertEqual(r_q.status_code, 200)
+        self.assertTrue(r_q.json()["correct"] and r_q.json()["pointsAwarded"])
+
+        bal = self.client.get("/points/me/balance", headers=part_h).json()["balance"]
+        self.assertEqual(bal, 45)
 
 
 if __name__ == "__main__":

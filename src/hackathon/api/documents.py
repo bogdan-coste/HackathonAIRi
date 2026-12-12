@@ -47,11 +47,12 @@ from .pdf_engine import (
     backfill_search_index,
     documents_dir,
     ensure_default_templates,
+    extract_pdf_text,
     index_generated_document,
+    render_bundled_standard_pdf,
     render_custom_template_pdf,
     render_highlighted_page_png,
     render_highlighted_pdf,
-    render_standard_pdf,
     sha256_bytes,
     templates_dir,
 )
@@ -413,21 +414,91 @@ def _insert_volunteer_record(
 @router.get(
     "/volunteers",
     response_model=list[DemoUserPublic],
-    summary="List users for volunteer document & hours management (branch-scoped for coordinators)",
+    summary="List/search volunteers with pagination (branch-scoped for coordinators)",
 )
 def list_volunteers_for_staff(
     staff: StaffUser,
     db: DbConnection,
+    q: Annotated[str | None, Query(max_length=120)] = None,
+    limit: Annotated[int, Query(ge=1, le=200)] = 100,
+    offset: Annotated[int, Query(ge=0)] = 0,
 ) -> list[DemoUserPublic]:
     allowed_branches = _staff_allowed_branches(db, int(staff["id"]))
-    if allowed_branches is None:
-        rows = db.execute('SELECT * FROM "User" ORDER BY name, id').fetchall()
-    else:
+    clauses: list[str] = []
+    params: list[Any] = []
+
+    if allowed_branches is not None:
         placeholders = ", ".join("?" for _ in allowed_branches)
-        rows = db.execute(
-            f'SELECT * FROM "User" WHERE branch IN ({placeholders}) ORDER BY name, id',
-            sorted(allowed_branches),
-        ).fetchall()
+        clauses.append(f"branch IN ({placeholders})")
+        params.extend(sorted(allowed_branches))
+
+    if q and q.strip():
+        like = f"%{q.strip().lower()}%"
+        clauses.append(
+            "(LOWER(name) LIKE ? OR LOWER(email) LIKE ? OR LOWER(username) LIKE ? OR LOWER(COALESCE(branch, '')) LIKE ?)"
+        )
+        params.extend([like, like, like, like])
+
+    where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+    params.extend([limit, offset])
+    rows = db.execute(
+        f'SELECT * FROM "User" {where} ORDER BY name, id LIMIT ? OFFSET ?',
+        params,
+    ).fetchall()
+    return [
+        DemoUserPublic(
+            id=int(row["id"]),
+            email=row["email"],
+            name=row["name"],
+            username=row["username"],
+            branch=row["branch"] or None,
+            roles=[
+                UserRolePublic(**role)
+                for role in list_user_roles(db, int(row["id"]))
+            ],
+            is_minor=bool(row["is_minor"]),
+        )
+        for row in rows
+    ]
+
+
+@router.get(
+    "/coordinators",
+    response_model=list[DemoUserPublic],
+    summary="List/search coordinators (COORDONATOR_FILIALA, RESPONSABIL_VOLUNTARI, ADMIN) with pagination",
+)
+def list_coordinators_for_staff(
+    _staff: StaffUser,
+    db: DbConnection,
+    q: Annotated[str | None, Query(max_length=120)] = None,
+    limit: Annotated[int, Query(ge=1, le=200)] = 100,
+    offset: Annotated[int, Query(ge=0)] = 0,
+) -> list[DemoUserPublic]:
+    role_values = [r.value for r in STAFF_ROLES]
+    role_placeholders = ", ".join("?" for _ in role_values)
+    clauses: list[str] = [f'ur.role IN ({role_placeholders})']
+    params: list[Any] = list(role_values)
+
+    if q and q.strip():
+        like = f"%{q.strip().lower()}%"
+        clauses.append(
+            "(LOWER(u.name) LIKE ? OR LOWER(u.email) LIKE ? OR LOWER(u.username) LIKE ? OR LOWER(COALESCE(u.branch, '')) LIKE ?)"
+        )
+        params.extend([like, like, like, like])
+
+    where = " AND ".join(clauses)
+    params.extend([limit, offset])
+    rows = db.execute(
+        f"""
+        SELECT DISTINCT u.*
+        FROM "User" u
+        JOIN "UserRole" ur ON ur.userId = u.id
+        WHERE {where}
+        ORDER BY u.name, u.id
+        LIMIT ? OFFSET ?
+        """,
+        params,
+    ).fetchall()
     return [
         DemoUserPublic(
             id=int(row["id"]),
@@ -756,15 +827,6 @@ def generate_documents(
 
     parent_consent = _enforce_minor_policy(db, target_user)
 
-    doc_types_to_generate: list[DocumentType] = [payload.docType]
-    if payload.includeAnnexes:
-        if payload.docType == DocumentType.CONTRACT:
-            doc_types_to_generate.extend(
-                [DocumentType.FISA_VOLUNTARIAT, DocumentType.FISA_PROTECTIE]
-            )
-        elif payload.docType == DocumentType.CERTIFICAT:
-            doc_types_to_generate.append(DocumentType.RAPORT_ACTIVITATE)
-
     latest_contract = db.execute(
         """
         SELECT * FROM "GeneratedDocument"
@@ -774,117 +836,153 @@ def generate_documents(
         (target_user_id,),
     ).fetchone()
 
+    # Guard against accidental duplicate active contracts
+    if (
+        payload.docType == DocumentType.CONTRACT
+        and not payload.allowDuplicate
+        and latest_contract is not None
+        and latest_contract["status"] != ContractStatus.ENDED.value
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=(
+                f"Voluntarul are deja un contract activ ({latest_contract['registryNumber']}, "
+                f"status {latest_contract['status']}). Marchează-l ca ENDED sau bifează "
+                "'Permite duplicat' pentru a genera un contract nou."
+            ),
+        )
+
+    # Guard certificates: require an existing contract and logged hours (> 0)
+    if payload.docType == DocumentType.CERTIFICAT:
+        if latest_contract is None:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Voluntarul nu are încă un contract de voluntariat generat. Generează contractul înainte de certificat.",
+            )
+        hrs_row = db.execute(
+            'SELECT COALESCE(SUM(hours), 0) AS total FROM "VolunteerHours" WHERE userId = ?',
+            (target_user_id,),
+        ).fetchone()
+        if float(hrs_row["total"]) <= 0:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Voluntarul are 0 ore înregistrate. Adaugă cel puțin o activitate înainte de generarea certificatului.",
+            )
+
+    bundle_types: list[DocumentType] = [payload.docType]
+    if payload.includeAnnexes:
+        if payload.docType == DocumentType.CONTRACT:
+            bundle_types.extend(
+                [DocumentType.FISA_VOLUNTARIAT, DocumentType.FISA_PROTECTIE]
+            )
+        elif payload.docType == DocumentType.CERTIFICAT:
+            bundle_types.append(DocumentType.RAPORT_ACTIVITATE)
+
     now = utcnow()
     issue_date = now.date().isoformat()
     year = now.year
-    created_ids: list[int] = []
     written_files: list[Path] = []
 
     try:
         db.execute("BEGIN IMMEDIATE")
-        contract_row_for_batch = latest_contract
-
-        for dt in doc_types_to_generate:
-            tpl = db.execute(
-                'SELECT * FROM "DocumentTemplate" WHERE docType = ? AND isActive = 1 LIMIT 1',
-                (dt.value,),
-            ).fetchone()
-            if tpl is None:
-                raise HTTPException(
-                    status_code=500,
-                    detail=f"No active template found for {dt.value}.",
-                )
-
-            seq, reg_no = _allocate_registry_number(db, year)
-            ctx = _build_fill_context(
-                db,
-                target_user,
-                doc_type=dt,
-                registry_number=reg_no,
-                issue_date=issue_date,
-                template_version=int(tpl["version"]),
-                parent=parent_consent,
-                contract_row=contract_row_for_batch,
-                payload=payload,
+        primary_type = payload.docType
+        tpl = db.execute(
+            'SELECT * FROM "DocumentTemplate" WHERE docType = ? AND isActive = 1 LIMIT 1',
+            (primary_type.value,),
+        ).fetchone()
+        if tpl is None:
+            raise HTTPException(
+                status_code=500,
+                detail=f"No active template found for {primary_type.value}.",
             )
 
-            if bool(tpl["isCustomUpload"]):
-                pdf_bytes = render_custom_template_pdf(Path(tpl["filePath"]), dt, ctx)
-            else:
-                pdf_bytes = render_standard_pdf(dt, ctx)
+        seq, reg_no = _allocate_registry_number(db, year)
+        ctx = _build_fill_context(
+            db,
+            target_user,
+            doc_type=primary_type,
+            registry_number=reg_no,
+            issue_date=issue_date,
+            template_version=int(tpl["version"]),
+            parent=parent_consent,
+            contract_row=latest_contract,
+            payload=payload,
+        )
 
-            digest = sha256_bytes(pdf_bytes)
-            safe_reg = reg_no.replace("/", "_")
-            out_path = documents_dir() / f"{safe_reg}_{dt.value.lower()}_u{target_user_id}.pdf"
-            out_path.write_bytes(pdf_bytes)
-            written_files.append(out_path)
+        extra_index_text = ""
+        if bool(tpl["isCustomUpload"]):
+            custom_path = Path(tpl["filePath"])
+            extra_index_text = extract_pdf_text(custom_path)
+            pdf_bytes = render_custom_template_pdf(custom_path, primary_type, ctx)
+        else:
+            pdf_bytes = render_bundled_standard_pdf(bundle_types, ctx)
 
-            contract_doc_id = (
-                int(contract_row_for_batch["id"])
-                if (contract_row_for_batch is not None and dt != DocumentType.CONTRACT)
-                else None
+        digest = sha256_bytes(pdf_bytes)
+        safe_reg = reg_no.replace("/", "_")
+        out_path = documents_dir() / f"{safe_reg}_{primary_type.value.lower()}_u{target_user_id}.pdf"
+        out_path.write_bytes(pdf_bytes)
+        written_files.append(out_path)
+
+        contract_doc_id = (
+            int(latest_contract["id"])
+            if (latest_contract is not None and primary_type != DocumentType.CONTRACT)
+            else None
+        )
+
+        cursor = db.execute(
+            """
+            INSERT INTO "GeneratedDocument" (
+                userId, templateId, templateVersion, docType,
+                registryYear, registrySequence, registryNumber,
+                contractDocumentId, filePath, sha256Hash,
+                status, createdBy, createdAt
             )
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'GENERATED', ?, ?)
+            """,
+            (
+                target_user_id,
+                tpl["id"],
+                tpl["version"],
+                primary_type.value,
+                year,
+                seq,
+                reg_no,
+                contract_doc_id,
+                str(out_path),
+                digest,
+                staff["id"],
+                now.isoformat(),
+            ),
+        )
+        doc_id = int(cursor.lastrowid or 0)
 
-            cursor = db.execute(
-                """
-                INSERT INTO "GeneratedDocument" (
-                    userId, templateId, templateVersion, docType,
-                    registryYear, registrySequence, registryNumber,
-                    contractDocumentId, filePath, sha256Hash,
-                    status, createdBy, createdAt
-                )
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'GENERATED', ?, ?)
-                """,
-                (
-                    target_user_id,
-                    tpl["id"],
-                    tpl["version"],
-                    dt.value,
-                    year,
-                    seq,
-                    reg_no,
-                    contract_doc_id,
-                    str(out_path),
-                    digest,
-                    staff["id"],
-                    now.isoformat(),
-                ),
-            )
-            doc_id = int(cursor.lastrowid or 0)
-            created_ids.append(doc_id)
+        index_generated_document(
+            db,
+            document_id=doc_id,
+            registry_number=reg_no,
+            doc_type=primary_type.value,
+            volunteer_name=target_user["name"],
+            branch=target_user["branch"],
+            pdf_source=pdf_bytes,
+            extra_text=extra_index_text,
+        )
 
-            index_generated_document(
-                db,
-                document_id=doc_id,
-                registry_number=reg_no,
-                doc_type=dt.value,
-                volunteer_name=target_user["name"],
-                branch=target_user["branch"],
-                pdf_source=pdf_bytes,
-            )
-
-            if dt == DocumentType.CONTRACT:
-                contract_row_for_batch = db.execute(
-                    'SELECT * FROM "GeneratedDocument" WHERE id = ?',
-                    (doc_id,),
-                ).fetchone()
-
-            log_audit(
-                db,
-                actor_id=staff["id"],
-                action="document.generated",
-                entity="GeneratedDocument",
-                entity_id=doc_id,
-                details={
-                    "userId": target_user_id,
-                    "docType": dt.value,
-                    "registryNumber": reg_no,
-                    "templateId": int(tpl["id"]),
-                    "templateVersion": int(tpl["version"]),
-                    "isCustomTemplate": bool(tpl["isCustomUpload"]),
-                },
-            )
-
+        log_audit(
+            db,
+            actor_id=staff["id"],
+            action="document.generated",
+            entity="GeneratedDocument",
+            entity_id=doc_id,
+            details={
+                "userId": target_user_id,
+                "docType": primary_type.value,
+                "includedSections": [dt.value for dt in bundle_types],
+                "registryNumber": reg_no,
+                "templateId": int(tpl["id"]),
+                "templateVersion": int(tpl["version"]),
+                "isCustomTemplate": bool(tpl["isCustomUpload"]),
+            },
+        )
         db.commit()
     except Exception:
         db.rollback()
@@ -892,18 +990,16 @@ def generate_documents(
             path.unlink(missing_ok=True)
         raise
 
-    placeholders = ", ".join("?" for _ in created_ids)
-    rows = db.execute(
-        f"""
+    row = db.execute(
+        """
         SELECT d.*, u.name AS userName
         FROM "GeneratedDocument" d
         JOIN "User" u ON u.id = d.userId
-        WHERE d.id IN ({placeholders})
-        ORDER BY d.id
+        WHERE d.id = ?
         """,
-        created_ids,
-    ).fetchall()
-    return [_doc_from_row(row) for row in rows]
+        (doc_id,),
+    ).fetchone()
+    return [_doc_from_row(row)]
 
 
 @router.get(

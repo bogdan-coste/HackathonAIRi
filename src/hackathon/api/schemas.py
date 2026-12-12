@@ -363,9 +363,13 @@ class GenerateDocumentRequest(BaseModel):
     includeAnnexes: bool = Field(
         default=True,
         description=(
-            "For CONTRACT, also generates FISA_VOLUNTARIAT and FISA_PROTECTIE. "
-            "For CERTIFICAT, also generates RAPORT_ACTIVITATE."
+            "For CONTRACT, bundles FISA_VOLUNTARIAT and FISA_PROTECTIE into the same PDF. "
+            "For CERTIFICAT, bundles RAPORT_ACTIVITATE into the same PDF."
         ),
+    )
+    allowDuplicate: bool = Field(
+        default=False,
+        description="Allow generating a new CONTRACT even if an active/non-ended contract already exists.",
     )
     activitiesSummary: str | None = Field(default=None, max_length=1000)
     competencies: str | None = Field(default=None, max_length=500)

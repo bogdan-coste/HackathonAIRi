@@ -19,6 +19,7 @@ from .documents import router as documents_router
 from .domain import Branch, Role
 from .layout import router as layout_router
 from .pdf_engine import backfill_search_index, ensure_default_templates
+from .platform import router as platform_router
 from .points import router as points_router
 from .schemas import HealthResponse, MetaConfigResponse
 
@@ -60,6 +61,7 @@ app.include_router(admin_router)
 app.include_router(points_router)
 app.include_router(layout_router)
 app.include_router(documents_router)
+app.include_router(platform_router)
 
 
 @app.get(

@@ -92,3 +92,10 @@ def mask_address(value: str) -> str:
     if len(parts) >= 2:
         return f"***, {parts[-1]}"
     return "***"
+
+
+def mask_iban(value: str) -> str:
+    compact = re.sub(r"\s+", "", value).upper()
+    if len(compact) < 8:
+        return "****"
+    return f"{compact[:4]} **** {compact[-4:]}"

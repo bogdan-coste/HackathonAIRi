@@ -28,7 +28,14 @@ from reportlab.lib.utils import ImageReader
 from reportlab.pdfbase import pdfmetrics
 from reportlab.pdfbase.ttfonts import TTFont
 from reportlab.pdfgen import canvas
-from reportlab.platypus import Paragraph, SimpleDocTemplate, Spacer, Table, TableStyle
+from reportlab.platypus import (
+    PageBreak,
+    Paragraph,
+    SimpleDocTemplate,
+    Spacer,
+    Table,
+    TableStyle,
+)
 
 from .config import settings
 from .database import utcnow
@@ -376,19 +383,12 @@ def blank_context() -> dict[str, Any]:
     }
 
 
-def render_standard_pdf(doc_type: DocumentType, ctx: dict[str, Any]) -> bytes:
-    """Render a Legea 78/2014 ROSPIN PDF (blank template or filled with user data)."""
-    buffer = io.BytesIO()
-    doc = SimpleDocTemplate(
-        buffer,
-        pagesize=A4,
-        leftMargin=18 * mm,
-        rightMargin=18 * mm,
-        topMargin=15 * mm,
-        bottomMargin=15 * mm,
-        title=TEMPLATE_SPEC_MAP[doc_type].title,
-    )
-    styles = _styles()
+def _build_story_for_doc_type(
+    doc_type: DocumentType,
+    ctx: dict[str, Any],
+    styles: dict[str, ParagraphStyle],
+) -> list[Any]:
+    """Build ReportLab flowables for a single ROSPIN document section."""
     v = ctx["volunteer"]
     parent = ctx.get("parent")
     parent_name = parent["parentName"] if parent else None
@@ -415,7 +415,7 @@ def render_standard_pdf(doc_type: DocumentType, ctx: dict[str, Any]) -> bytes:
         volunteer_rows.append(
             (
                 "Părinte / Tutore legal (minor)",
-                f"{parent['parentName']} (CNP: {parent.get('parentCnp') or '—'}, Contact: {parent.get('parentContact') or '—'})",
+                f"{parent['parentName']} (CNP: {parent.get('parentCnp') or '—'}, Email: {parent.get('parentContact') or '—'})",
             )
         )
 
@@ -642,6 +642,35 @@ def render_standard_pdf(doc_type: DocumentType, ctx: dict[str, Any]) -> bytes:
             styles["footer"],
         )
     )
+    return story
+
+
+def render_standard_pdf(doc_type: DocumentType, ctx: dict[str, Any]) -> bytes:
+    """Render a single Legea 78/2014 ROSPIN PDF (blank template or filled)."""
+    return render_bundled_standard_pdf([doc_type], ctx)
+
+
+def render_bundled_standard_pdf(
+    doc_types: list[DocumentType],
+    ctx: dict[str, Any],
+) -> bytes:
+    """Render one or more ROSPIN documents into a single multi-page vector PDF."""
+    buffer = io.BytesIO()
+    doc = SimpleDocTemplate(
+        buffer,
+        pagesize=A4,
+        leftMargin=18 * mm,
+        rightMargin=18 * mm,
+        topMargin=15 * mm,
+        bottomMargin=15 * mm,
+        title=TEMPLATE_SPEC_MAP[doc_types[0]].title,
+    )
+    styles = _styles()
+    story: list[Any] = []
+    for idx, dt in enumerate(doc_types):
+        if idx > 0:
+            story.append(PageBreak())
+        story.extend(_build_story_for_doc_type(dt, ctx, styles))
 
     doc.build(story)
     return buffer.getvalue()
@@ -860,9 +889,11 @@ def index_generated_document(
     volunteer_name: str,
     branch: str | None,
     pdf_source: bytes | Path,
+    extra_text: str = "",
 ) -> None:
     """Index a generated PDF's extracted text into the SQLite FTS5 virtual table."""
-    content = extract_pdf_text(pdf_source)
+    extracted = extract_pdf_text(pdf_source)
+    content = f"{extracted} {extra_text}".strip() if extra_text else extracted
     db.execute(
         'DELETE FROM "DocumentSearchIndex" WHERE documentId = ?',
         (document_id,),
@@ -886,7 +917,10 @@ def index_generated_document(
 
 
 def backfill_search_index(db: sqlite3.Connection) -> int:
-    """Ensure every existing GeneratedDocument row is indexed in DocumentSearchIndex."""
+    """Prune orphaned FTS5 rows and index any unindexed GeneratedDocument rows."""
+    db.execute(
+        'DELETE FROM "DocumentSearchIndex" WHERE documentId NOT IN (SELECT id FROM "GeneratedDocument")'
+    )
     rows = db.execute(
         """
         SELECT

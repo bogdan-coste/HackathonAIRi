@@ -290,6 +290,12 @@ def _user_roles(user: dict[str, Any]) -> set[str]:
     return {r["role"] for r in user.get("roles", [])}
 
 
+def _age_on(birth_date: date) -> int:
+    today = date.today()
+    had_birthday = (today.month, today.day) >= (birth_date.month, birth_date.day)
+    return today.year - birth_date.year - (0 if had_birthday else 1)
+
+
 def _api_request(
     method: str,
     path: str,
@@ -590,18 +596,20 @@ def _render_login_form() -> None:
 def _render_signup_form() -> None:
     st.caption(_tr("signup_caption"))
 
-    with st.form("signup_form"):
-        full_name = st.text_input(_tr("full_name"), placeholder="Ana Popescu", max_chars=120)
+    date_of_birth = st.date_input(
+        _tr("dob"),
+        value=date(2005, 1, 1),
+        min_value=date(1900, 1, 1),
+        max_value=date.today(),
+        format="YYYY-MM-DD",
+        key="signup_dob",
+    )
+    needs_parent_fields = _age_on(date_of_birth) < 17
 
+    with st.form("signup_form"):
         col1, col2 = st.columns(2)
-        cnp = col1.text_input(_tr("cnp"), placeholder="2990101123457", max_chars=13)
-        date_of_birth = col2.date_input(
-            _tr("dob"),
-            value=date(2005, 1, 1),
-            min_value=date(1900, 1, 1),
-            max_value=date.today(),
-            format="YYYY-MM-DD",
-        )
+        full_name = col1.text_input(_tr("full_name"), placeholder="Ana Popescu", max_chars=120)
+        cnp = col2.text_input(_tr("cnp"), placeholder="2990101123457", max_chars=13)
 
         col1, col2 = st.columns(2)
         id_series = col1.text_input(_tr("id_series"), placeholder="CJ", max_chars=2)
@@ -623,11 +631,15 @@ def _render_signup_form() -> None:
         password = col2.text_input(_tr("password"), type="password", max_chars=128)
         confirm_password = st.text_input(_tr("confirm_password"), type="password", max_chars=128)
 
-        st.caption(_tr("parent_section"))
-        p1, p2 = st.columns(2)
-        parent_name = p1.text_input(_tr("parent_name"), max_chars=120)
-        parent_contact = p2.text_input(_tr("parent_contact"), max_chars=120)
-        parent_consent = st.checkbox(_tr("parent_consent_cb"), value=False)
+        parent_name = ""
+        parent_contact = ""
+        parent_consent = False
+        if needs_parent_fields:
+            st.caption(_tr("parent_section"))
+            p1, p2 = st.columns(2)
+            parent_name = p1.text_input(_tr("parent_name"), max_chars=120)
+            parent_contact = p2.text_input(_tr("parent_contact"), max_chars=120)
+            parent_consent = st.checkbox(_tr("parent_consent_cb"), value=False)
 
         submitted = st.form_submit_button(_tr("signup_button"), type="primary", width="stretch")
 
@@ -721,112 +733,134 @@ def _render_document_list(
     *,
     search_query: str | None = None,
     allow_status_edit: bool = False,
+    page_size: int = 10,
+    box_height: int = 480,
 ) -> None:
     if not docs:
         st.info(_tr("no_docs"))
         return
 
-    token = st.session_state.token
-    for doc in docs:
-        with st.container(border=True):
-            info_col, action_col = st.columns([3.0, 1.5], vertical_alignment="center")
-            label = _doc_label(doc["docType"])
-            info_col.markdown(
-                f"**{label}** · Nr. registru: `{doc['registryNumber']}`  \n"
-                f"Voluntar: **{doc['userName']}** · Șablon: `v{doc['templateVersion']}` · "
-                f"Status: `{doc['status']}` · Emis: `{doc['createdAt'][:10]}`"
-            )
-            snippet = doc.get("snippet")
-            if snippet:
-                info_col.markdown(
-                    f"<div style='font-size:0.88rem;color:#CBD5E1;margin-top:0.35rem;line-height:1.45;'>{snippet}</div>",
-                    unsafe_allow_html=True,
-                )
-            info_col.caption(f"SHA-256: `{doc['sha256Hash'][:16]}...`")
+    limit_key = f"{key_prefix}_docs_limit"
+    query_key = f"{key_prefix}_docs_query"
+    if st.session_state.get(query_key) != (search_query or ""):
+        st.session_state[query_key] = search_query or ""
+        st.session_state[limit_key] = page_size
+    st.session_state.setdefault(limit_key, page_size)
 
-            safe_reg = doc["registryNumber"].replace("/", "_")
-            dl_url = doc["downloadUrl"]
-            if search_query:
-                hl_url = f"/documents/{doc['id']}/highlight"
+    visible_limit = int(st.session_state[limit_key])
+    visible_docs = docs[:visible_limit]
+    remaining = max(0, len(docs) - len(visible_docs))
+
+    token = st.session_state.token
+    with st.container(height=box_height, border=True):
+        for doc in visible_docs:
+            with st.container(border=True):
+                info_col, action_col = st.columns([3.0, 1.5], vertical_alignment="center")
+                label = _doc_label(doc["docType"])
+                info_col.markdown(
+                    f"**{label}** · Nr. registru: `{doc['registryNumber']}`  \n"
+                    f"Voluntar: **{doc['userName']}** · Șablon: `v{doc['templateVersion']}` · "
+                    f"Status: `{doc['status']}` · Emis: `{doc['createdAt'][:10]}`"
+                )
+                snippet = doc.get("snippet")
+                if snippet:
+                    info_col.markdown(
+                        f"<div style='font-size:0.88rem;color:#CBD5E1;margin-top:0.35rem;line-height:1.45;'>{snippet}</div>",
+                        unsafe_allow_html=True,
+                    )
+                info_col.caption(f"SHA-256: `{doc['sha256Hash'][:16]}...`")
+
+                safe_reg = doc["registryNumber"].replace("/", "_")
+                dl_url = doc["downloadUrl"]
+                if search_query:
+                    hl_url = f"/documents/{doc['id']}/highlight"
+                    action_col.download_button(
+                        _tr("download_hl_pdf"),
+                        icon=":material/ink_highlighter:",
+                        data=lambda u=hl_url, t=token, q=search_query: _download_bytes_lazy(
+                            u, t, params={"q": q}
+                        ),
+                        file_name=f"{safe_reg}_{doc['docType'].lower()}_highlighted.pdf",
+                        mime="application/pdf",
+                        key=f"{key_prefix}_hl_{doc['id']}",
+                        on_click="ignore",
+                        width="stretch",
+                    )
                 action_col.download_button(
-                    _tr("download_hl_pdf"),
-                    icon=":material/ink_highlighter:",
-                    data=lambda u=hl_url, t=token, q=search_query: _download_bytes_lazy(
-                        u, t, params={"q": q}
-                    ),
-                    file_name=f"{safe_reg}_{doc['docType'].lower()}_highlighted.pdf",
+                    _tr("download_pdf"),
+                    icon=":material/download:",
+                    data=lambda u=dl_url, t=token: _download_bytes_lazy(u, t),
+                    file_name=f"{safe_reg}_{doc['docType'].lower()}.pdf",
                     mime="application/pdf",
-                    key=f"{key_prefix}_hl_{doc['id']}",
+                    key=f"{key_prefix}_dl_{doc['id']}",
                     on_click="ignore",
                     width="stretch",
                 )
-            action_col.download_button(
-                _tr("download_pdf"),
-                icon=":material/download:",
-                data=lambda u=dl_url, t=token: _download_bytes_lazy(u, t),
-                file_name=f"{safe_reg}_{doc['docType'].lower()}.pdf",
-                mime="application/pdf",
-                key=f"{key_prefix}_dl_{doc['id']}",
-                on_click="ignore",
-                width="stretch",
-            )
 
-            if allow_status_edit:
-                s_col1, s_col2 = st.columns([2.2, 1.0], vertical_alignment="bottom")
-                cur_idx = (
-                    CONTRACT_STATUSES.index(doc["status"])
-                    if doc["status"] in CONTRACT_STATUSES
-                    else 1
-                )
-                new_status = s_col1.selectbox(
-                    _tr("status_label"),
-                    options=list(CONTRACT_STATUSES),
-                    index=cur_idx,
-                    key=f"{key_prefix}_st_sel_{doc['id']}",
-                )
-                if s_col2.button(
-                    _tr("status_save"),
-                    key=f"{key_prefix}_st_btn_{doc['id']}",
-                    width="stretch",
-                ):
-                    st_resp = _api_request(
-                        "PATCH",
-                        f"/documents/{doc['id']}/status",
-                        token=token,
-                        payload={"status": new_status},
+                if allow_status_edit:
+                    s_col1, s_col2 = st.columns([2.2, 1.0], vertical_alignment="bottom")
+                    cur_idx = (
+                        CONTRACT_STATUSES.index(doc["status"])
+                        if doc["status"] in CONTRACT_STATUSES
+                        else 1
                     )
-                    if st_resp.status_code == 200:
-                        _invalidate_data_cache()
-                        st.success(_tr("status_ok", status=new_status))
-                        st.rerun(scope="fragment")
-                    else:
-                        st.error(_format_api_error(st_resp))
-
-            if search_query:
-                show_preview = st.toggle(
-                    _tr("preview_highlights"),
-                    key=f"{key_prefix}_prev_{doc['id']}",
-                    value=False,
-                )
-                if show_preview:
-                    try:
-                        prev_resp = _api_request(
-                            "GET",
-                            f"/documents/{doc['id']}/highlight-preview",
+                    new_status = s_col1.selectbox(
+                        _tr("status_label"),
+                        options=list(CONTRACT_STATUSES),
+                        index=cur_idx,
+                        key=f"{key_prefix}_st_sel_{doc['id']}",
+                    )
+                    if s_col2.button(
+                        _tr("status_save"),
+                        key=f"{key_prefix}_st_btn_{doc['id']}",
+                        width="stretch",
+                    ):
+                        st_resp = _api_request(
+                            "PATCH",
+                            f"/documents/{doc['id']}/status",
                             token=token,
-                            params={"q": search_query},
-                            accept="image/png",
+                            payload={"status": new_status},
                         )
-                    except httpx.HTTPError:
-                        st.error(_backend_error())
-                    else:
-                        if prev_resp.status_code == 200:
-                            pg = prev_resp.headers.get("X-Highlighted-Page", "1")
-                            cnt = prev_resp.headers.get("X-Highlight-Count", "0")
-                            st.caption(f"Pagina {pg} · {cnt} highlights (`{search_query}`)")
-                            st.image(prev_resp.content, width="stretch")
+                        if st_resp.status_code == 200:
+                            _invalidate_data_cache()
+                            st.success(_tr("status_ok", status=new_status))
+                            st.rerun(scope="fragment")
                         else:
-                            st.error(_format_api_error(prev_resp))
+                            st.error(_format_api_error(st_resp))
+
+                if search_query:
+                    show_preview = st.toggle(
+                        _tr("preview_highlights"),
+                        key=f"{key_prefix}_prev_{doc['id']}",
+                        value=False,
+                    )
+                    if show_preview:
+                        try:
+                            prev_resp = _api_request(
+                                "GET",
+                                f"/documents/{doc['id']}/highlight-preview",
+                                token=token,
+                                params={"q": search_query},
+                                accept="image/png",
+                            )
+                        except httpx.HTTPError:
+                            st.error(_backend_error())
+                        else:
+                            if prev_resp.status_code == 200:
+                                pg = prev_resp.headers.get("X-Highlighted-Page", "1")
+                                cnt = prev_resp.headers.get("X-Highlight-Count", "0")
+                                st.caption(f"Pagina {pg} · {cnt} highlights (`{search_query}`)")
+                                st.image(prev_resp.content, width="stretch")
+                            else:
+                                st.error(_format_api_error(prev_resp))
+
+        if remaining > 0 and st.button(
+            _tr("load_more_docs", remaining=remaining),
+            key=f"{key_prefix}_load_more_docs",
+            width="stretch",
+        ):
+            st.session_state[limit_key] = visible_limit + page_size
+            st.rerun(scope="fragment")
 
 
 @st.fragment
@@ -957,28 +991,73 @@ def _render_staff_panel() -> None:
             else:
                 st.error(_format_api_error(l_resp))
 
+    vol_search = st.text_input(
+        _tr("search_volunteer_label"),
+        placeholder=_tr("search_volunteer_placeholder"),
+        key="staff_volunteer_search",
+    ).strip()
+
+    page_size = 20
+    if st.session_state.get("vol_search_prev") != vol_search:
+        st.session_state.vol_search_prev = vol_search
+        st.session_state.vol_limit = page_size
+    st.session_state.setdefault("vol_limit", page_size)
+
+    vol_params: list[tuple[str, str]] = [
+        ("limit", str(st.session_state.vol_limit + 1)),
+        ("offset", "0"),
+    ]
+    if vol_search:
+        vol_params.append(("q", vol_search))
+
     try:
-        vol_status, volunteers = _cached_get_json("/documents/volunteers", token)
+        vol_status, raw_volunteers = _cached_get_json(
+            "/documents/volunteers",
+            token,
+            params_items=tuple(vol_params),
+        )
     except httpx.HTTPError:
         st.error(_backend_error())
         return
     if vol_status == 401:
         _logout()
     if vol_status != 200:
-        st.error(str(volunteers))
+        st.error(str(raw_volunteers))
         return
 
+    has_more = len(raw_volunteers) > st.session_state.vol_limit
+    volunteers = raw_volunteers[: st.session_state.vol_limit]
     if not volunteers:
-        st.info("Nu există utilizatori înregistrați.")
+        st.info("Nu există voluntari care să corespundă căutării.")
         return
 
-    vol_map = {
-        f"{v['name']} (@{v['username']}) · {v['branch'] or '—'}"
-        + (" [MINOR]" if v["is_minor"] else ""): v
-        for v in volunteers
-    }
-    selected_label = st.selectbox(_tr("select_volunteer"), list(vol_map.keys()))
-    target = vol_map[selected_label]
+    vol_by_id = {v["id"]: v for v in volunteers}
+    if st.session_state.get("selected_volunteer_id") not in vol_by_id:
+        st.session_state.selected_volunteer_id = volunteers[0]["id"]
+
+    with st.container(height=230, border=True):
+        for v in volunteers:
+            is_selected = v["id"] == st.session_state.selected_volunteer_id
+            minor_tag = " [MINOR]" if v["is_minor"] else ""
+            roles_str = ", ".join(r["role"] for r in v.get("roles", [])) or "—"
+            label = f"{v['name']} (@{v['username']}) · {v['email']} · {v['branch'] or '—'} · {roles_str}{minor_tag}"
+            if st.button(
+                label,
+                key=f"pick_vol_{v['id']}",
+                type="primary" if is_selected else "secondary",
+                width="stretch",
+            ):
+                st.session_state.selected_volunteer_id = v["id"]
+                st.rerun(scope="fragment")
+        if has_more and st.button(
+            _tr("load_more_volunteers"),
+            key="load_more_vols_btn",
+            width="stretch",
+        ):
+            st.session_state.vol_limit += page_size
+            st.rerun(scope="fragment")
+
+    target = vol_by_id[st.session_state.selected_volunteer_id]
     target_id = target["id"]
 
     col_gen, col_hours = st.columns(2)
@@ -1011,11 +1090,72 @@ def _render_staff_panel() -> None:
             "RAPORT_ACTIVITATE",
         } or (doc_type == "CERTIFICAT" and include_annexes)
 
+        coord_search = st.text_input(
+            _tr("search_coordinator_label"),
+            placeholder=_tr("search_coordinator_placeholder"),
+            key="staff_coord_search",
+        ).strip()
+        coord_page_size = 15
+        if st.session_state.get("coord_search_prev") != coord_search:
+            st.session_state.coord_search_prev = coord_search
+            st.session_state.coord_limit = coord_page_size
+        st.session_state.setdefault("coord_limit", coord_page_size)
+
+        coord_params: list[tuple[str, str]] = [
+            ("limit", str(st.session_state.coord_limit + 1)),
+            ("offset", "0"),
+        ]
+        if coord_search:
+            coord_params.append(("q", coord_search))
+
+        c_status, raw_coords = _cached_get_json(
+            "/documents/coordinators",
+            token,
+            params_items=tuple(coord_params),
+        )
+        coords = raw_coords[: st.session_state.coord_limit] if c_status == 200 else []
+        has_more_coords = c_status == 200 and len(raw_coords) > st.session_state.coord_limit
+        coord_by_id = {c["id"]: c for c in coords}
+        if coords and st.session_state.get("selected_coordinator_id") not in coord_by_id:
+            st.session_state.selected_coordinator_id = coords[0]["id"]
+
+        if coords:
+            with st.container(height=150, border=True):
+                for c in coords:
+                    c_selected = c["id"] == st.session_state.selected_coordinator_id
+                    c_roles = ", ".join(r["role"] for r in c.get("roles", [])) or "—"
+                    c_lbl = f"{c['name']} · {c['branch'] or 'Toate filialele'} · {c_roles}"
+                    if st.button(
+                        c_lbl,
+                        key=f"pick_coord_{c['id']}",
+                        type="primary" if c_selected else "secondary",
+                        width="stretch",
+                    ):
+                        st.session_state.selected_coordinator_id = c["id"]
+                        st.rerun(scope="fragment")
+                if has_more_coords and st.button(
+                    _tr("load_more_coordinators"),
+                    key="load_more_coords_btn",
+                    width="stretch",
+                ):
+                    st.session_state.coord_limit += coord_page_size
+                    st.rerun(scope="fragment")
+
+        selected_coord = coord_by_id.get(st.session_state.get("selected_coordinator_id"))
+        selected_coord_name = (
+            selected_coord["name"] if selected_coord else st.session_state.user["name"]
+        )
+
         with st.form("staff_generate_form"):
-            coordinator = st.text_input(
-                _tr("coordinator"),
-                value=st.session_state.user["name"],
+            st.markdown(
+                f"**{_tr('selected_volunteer_field')}:** `{target['name']}` ({target['email']})"
             )
+            st.markdown(
+                f"**{_tr('coordinator')}:** `{selected_coord_name}`"
+            )
+            allow_dup = False
+            if doc_type == "CONTRACT":
+                allow_dup = st.checkbox(_tr("allow_duplicate_contract"), value=False)
             activities = ""
             competencies = ""
             if show_staff_activity:
@@ -1040,7 +1180,8 @@ def _render_staff_panel() -> None:
                     "docType": doc_type,
                     "userId": target_id,
                     "includeAnnexes": include_annexes,
-                    "coordinatorName": coordinator or None,
+                    "allowDuplicate": allow_dup,
+                    "coordinatorName": selected_coord_name,
                     "activitiesSummary": activities or None,
                     "competencies": competencies or None,
                 },
@@ -1057,7 +1198,7 @@ def _render_staff_panel() -> None:
             with st.form("parent_consent_form"):
                 p_name = st.text_input(_tr("parent_name"), placeholder="Maria Popescu")
                 p_cnp = st.text_input(_tr("parent_cnp"), max_chars=13)
-                p_contact = st.text_input(_tr("parent_contact"), placeholder="+40722000000")
+                p_contact = st.text_input(_tr("parent_contact"), placeholder="parinte@example.com")
                 p_given = st.checkbox(_tr("parent_consent_cb"), value=True)
                 p_submit = st.form_submit_button(_tr("save_consent_btn"), width="stretch")
 
@@ -1082,6 +1223,9 @@ def _render_staff_panel() -> None:
     with col_hours:
         st.markdown(f"#### {_tr('hours_section')}")
         with st.form("log_hours_form"):
+            st.markdown(
+                f"**{_tr('selected_volunteer_field')}:** `{target['name']}` ({target['email']})"
+            )
             act_date = st.date_input(_tr("activity_date"), value=date.today())
             hours_val = st.number_input(_tr("hours_count"), min_value=0.5, max_value=200.0, value=2.0, step=0.5)
             desc = st.text_input(_tr("activity_desc"), placeholder="Atelier rachetomodelism Cluj")
@@ -1090,23 +1234,26 @@ def _render_staff_panel() -> None:
             h_submit = st.form_submit_button(_tr("add_hours_btn"), width="stretch")
 
         if h_submit:
-            h_resp = _api_request(
-                "POST",
-                f"/documents/users/{target_id}/hours",
-                token=token,
-                payload={
-                    "activityDate": act_date.isoformat(),
-                    "hours": float(hours_val),
-                    "activityDescription": desc,
-                    "responsibilities": resp_txt,
-                    "competenciesAcquired": comp_txt,
-                },
-            )
-            if h_resp.status_code == 201:
-                _invalidate_data_cache()
-                st.success(_tr("hours_ok", hours=hours_val, name=target["name"]))
+            if len(desc.strip()) < 3:
+                st.error(_tr("activity_desc_required"))
             else:
-                st.error(_format_api_error(h_resp))
+                h_resp = _api_request(
+                    "POST",
+                    f"/documents/users/{target_id}/hours",
+                    token=token,
+                    payload={
+                        "activityDate": act_date.isoformat(),
+                        "hours": float(hours_val),
+                        "activityDescription": desc.strip(),
+                        "responsibilities": resp_txt.strip(),
+                        "competenciesAcquired": comp_txt.strip(),
+                    },
+                )
+                if h_resp.status_code == 201:
+                    _invalidate_data_cache()
+                    st.success(_tr("hours_ok", hours=hours_val, name=target["name"]))
+                else:
+                    st.error(_format_api_error(h_resp))
 
     st.divider()
     header_col, export_col = st.columns([3, 1.3], vertical_alignment="center")
@@ -1269,6 +1416,331 @@ def _render_admin_layouts() -> None:
                         st.error(_format_api_error(p_resp))
 
 
+    st.divider()
+    st.markdown("#### Administrare Roluri (ADMIN)")
+    all_roles = [
+        "ADMIN",
+        "COORDONATOR_FILIALA",
+        "RESPONSABIL_VOLUNTARI",
+        "FINANCIAR",
+        "EDITOR_CURS",
+        "EDITOR_STIRI",
+        "STAFF_EVENIMENT",
+        "VOLUNTAR",
+        "PARTICIPANT",
+    ]
+    u_status, admin_users = _cached_get_json("/admin/users", token)
+    if u_status == 200 and admin_users:
+        u_map = {f"{u['name']} (@{u['username']})": u for u in admin_users}
+        sel_u_lbl = st.selectbox("Utilizator", list(u_map.keys()), key="admin_role_user")
+        sel_u = u_map[sel_u_lbl]
+        with st.form("assign_role_form"):
+            rc1, rc2 = st.columns(2)
+            r_choice = rc1.selectbox("Rol", options=all_roles)
+            b_choice = rc2.selectbox("Filială (gol = toate)", options=["(Toate)", *BRANCHES])
+            if st.form_submit_button("Atribuie rol", type="primary", width="stretch"):
+                r_resp = _api_request(
+                    "POST",
+                    f"/admin/users/{sel_u['id']}/roles",
+                    token=token,
+                    payload={
+                        "role": r_choice,
+                        "branch": None if b_choice == "(Toate)" else b_choice,
+                    },
+                )
+                if r_resp.status_code == 201:
+                    _invalidate_data_cache()
+                    st.success(f"Rolul {r_choice} a fost atribuit.")
+                else:
+                    st.error(_format_api_error(r_resp))
+
+        for role_item in sel_u.get("roles", []):
+            rr1, rr2 = st.columns([3, 1], vertical_alignment="center")
+            rr1.write(f"• `{role_item['role']}` ({role_item['branch'] or 'toate filialele'})")
+            if rr2.button("Șterge", key=f"rm_role_{role_item['id']}", width="stretch"):
+                d_resp = _api_request(
+                    "DELETE",
+                    f"/admin/users/{sel_u['id']}/roles/{role_item['id']}",
+                    token=token,
+                )
+                if d_resp.status_code == 204:
+                    _invalidate_data_cache()
+                    st.rerun(scope="fragment")
+
+    st.divider()
+    st.markdown("#### AuditLog (ultimele acțiuni)")
+    al_status, audit_rows = _cached_get_json(
+        "/admin/audit-logs", token, params_items=(("limit", "30"),)
+    )
+    if al_status == 200:
+        for entry in audit_rows[:15]:
+            st.caption(
+                f"`{entry['createdAt'][:19]}` · **{entry['action']}** · "
+                f"{entry['entity']}#{entry['entityId']} (actor={entry['actorId']})"
+            )
+
+
+@st.fragment
+def _render_expenses_panel(user: dict[str, Any]) -> None:
+    st.subheader("Deconturi (Cheltuieli rambursabile)")
+    token = st.session_state.token
+    roles = _user_roles(user)
+
+    if roles & {"VOLUNTAR", "ADMIN"}:
+        with st.expander("Depune un decont nou", expanded=False), st.form("submit_expense_form"):
+            e1, e2 = st.columns(2)
+            amount = e1.number_input("Sumă (RON)", min_value=1.0, max_value=50000.0, value=50.0)
+            iban = e2.text_input("IBAN (date de test)", placeholder="RO49AAAA1B31007593840000")
+            desc = st.text_input("Descriere cheltuială", placeholder="Materiale atelier spațial")
+            br = st.selectbox("Filială", options=list(BRANCHES), index=1)
+            if st.form_submit_button("Trimite decont", type="primary", width="stretch"):
+                resp = _api_request(
+                    "POST",
+                    "/platform/expenses",
+                    token=token,
+                    payload={"amount": float(amount), "iban": iban, "description": desc, "branch": br},
+                )
+                if resp.status_code == 201:
+                    _invalidate_data_cache()
+                    st.success("Decontul a fost depus!")
+                else:
+                    st.error(_format_api_error(resp))
+
+    st_code, claims = _cached_get_json("/platform/expenses", token)
+    if st_code != 200:
+        st.error(str(claims))
+        return
+    if not claims:
+        st.info("Nu există deconturi înregistrate.")
+        return
+
+    can_approve = bool(roles & {"COORDONATOR_FILIALA", "FINANCIAR", "ADMIN"})
+    can_pay = bool(roles & {"FINANCIAR", "ADMIN"})
+
+    for c in claims:
+        with st.container(border=True):
+            c1, c2 = st.columns([3, 1.5], vertical_alignment="center")
+            c1.markdown(
+                f"**{c['description']}** · `{c['amount']} RON` · Status: `{c['status']}`  \n"
+                f"Solicitant: **{c['userName']}** · Filială: `{c['branch'] or '—'}` · IBAN: `{c['iban']}`"
+            )
+            if can_approve and c["status"] == "SUBMITTED" and c["userId"] != user["id"]:
+                if c2.button("Aprobă", key=f"exp_app_{c['id']}", type="primary", width="stretch"):
+                    r = _api_request("PATCH", f"/platform/expenses/{c['id']}/approve", token=token)
+                    if r.status_code == 200:
+                        _invalidate_data_cache()
+                        st.rerun(scope="fragment")
+                    else:
+                        st.error(_format_api_error(r))
+                if c2.button("Respinge", key=f"exp_rej_{c['id']}", width="stretch"):
+                    r = _api_request("PATCH", f"/platform/expenses/{c['id']}/reject", token=token)
+                    if r.status_code == 200:
+                        _invalidate_data_cache()
+                        st.rerun(scope="fragment")
+            elif (
+                can_pay
+                and c["status"] == "APPROVED"
+                and c["userId"] != user["id"]
+                and c2.button("Marchează Plătit", key=f"exp_pay_{c['id']}", type="primary", width="stretch")
+            ):
+                r = _api_request("PATCH", f"/platform/expenses/{c['id']}/pay", token=token)
+                if r.status_code == 200:
+                    _invalidate_data_cache()
+                    st.rerun(scope="fragment")
+                else:
+                    st.error(_format_api_error(r))
+
+
+@st.fragment
+def _render_events_panel(user: dict[str, Any]) -> None:
+    st.subheader("Evenimente & Check-in cod QR")
+    token = st.session_state.token
+    roles = _user_roles(user)
+
+    if roles & {"COORDONATOR_FILIALA", "ADMIN"}:
+        with (
+            st.expander("Creează eveniment nou (COORDONATOR_FILIALA / ADMIN)", expanded=False),
+            st.form("create_event_form"),
+        ):
+            ev_title = st.text_input("Titlu eveniment", placeholder="ROSPIN Space Meetup Cluj")
+            e1, e2 = st.columns(2)
+            ev_date = e1.date_input("Data", value=date.today())
+            ev_branch = e2.selectbox("Filială", options=list(BRANCHES), index=1)
+            if st.form_submit_button("Creează eveniment", type="primary", width="stretch"):
+                r = _api_request(
+                    "POST",
+                    "/platform/events",
+                    token=token,
+                    payload={"title": ev_title, "eventDate": ev_date.isoformat(), "branch": ev_branch},
+                )
+                if r.status_code == 201:
+                    _invalidate_data_cache()
+                    st.success(f"Eveniment creat! Cod QR: `{r.json()['qrCode']}`")
+                else:
+                    st.error(_format_api_error(r))
+
+    if roles & {"STAFF_EVENIMENT", "COORDONATOR_FILIALA", "ADMIN"}:
+        with st.container(border=True):
+            st.markdown("#### Scanează check-in QR (STAFF_EVENIMENT)")
+            with st.form("qr_checkin_form"):
+                q1, q2 = st.columns(2)
+                qr_input = q1.text_input("Cod QR eveniment", placeholder="ROSPIN-EVT-...")
+                uid_input = q2.number_input("ID Participant / Voluntar", min_value=1, step=1, value=1)
+                if st.form_submit_button("Înregistrează prezența (+15 puncte)", type="primary", width="stretch"):
+                    r = _api_request(
+                        "POST",
+                        "/platform/events/checkin",
+                        token=token,
+                        payload={"qrCode": qr_input, "userId": int(uid_input)},
+                    )
+                    if r.status_code == 200:
+                        body = r.json()
+                        _invalidate_data_cache()
+                        msg = "Prezență înregistrată (+15 puncte)!" if body["pointsAwarded"] else "Prezență deja înregistrată (punctele nu se acordă de două ori)."
+                        st.success(msg)
+                    else:
+                        st.error(_format_api_error(r))
+
+    ev_status, events = _cached_get_json("/platform/events", token)
+    if ev_status == 200 and events:
+        for ev in events:
+            with st.container(border=True):
+                st.markdown(
+                    f"**{ev['title']}** · `{ev['eventDate']}` · Filială: `{ev['branch'] or '—'}`  \n"
+                    f"Cod QR: `{ev['qrCode']}` · Prezențe înregistrate: **{ev['checkinsCount']}**"
+                )
+    else:
+        st.info("Nu există evenimente create încă.")
+
+
+@st.fragment
+def _render_courses_games_panel(user: dict[str, Any]) -> None:
+    st.subheader("Cursuri, Jocuri & Puncte")
+    token = st.session_state.token
+    roles = _user_roles(user)
+
+    bal_status, bal_body = _cached_get_json("/points/me/balance", token)
+    if bal_status == 200:
+        st.metric("Punctele mele (ROSPIN Points)", f"{bal_body['balance']} pts")
+
+    if roles & {"EDITOR_CURS", "ADMIN"}:
+        with st.expander("Creează curs nou (EDITOR_CURS)", expanded=False), st.form("create_course_form"):
+            ct = st.text_input("Titlu curs", placeholder="Introducere în CubeSat")
+            cd = st.text_input("Descriere", placeholder="Bazele proiectării nanosateliților")
+            cb = st.selectbox("Filială", options=["(Toate)", *BRANCHES])
+            if st.form_submit_button("Creează curs", type="primary", width="stretch"):
+                r = _api_request(
+                    "POST",
+                    "/platform/courses",
+                    token=token,
+                    payload={"title": ct, "description": cd, "branch": None if cb == "(Toate)" else cb},
+                )
+                if r.status_code == 201:
+                    _invalidate_data_cache()
+                    st.success("Curs creat!")
+                else:
+                    st.error(_format_api_error(r))
+
+    st.markdown("#### Cursuri disponibile")
+    c_status, courses = _cached_get_json("/platform/courses", token)
+    if c_status == 200 and courses:
+        for crs in courses:
+            with st.container(border=True):
+                c1, c2 = st.columns([3, 1.4], vertical_alignment="center")
+                c1.markdown(f"**{crs['title']}** (`{crs['branch'] or 'Global'}`)  \n{crs['description']}")
+                if c2.button("Finalizează lecția (+20 pts)", key=f"crs_done_{crs['id']}", width="stretch"):
+                    r = _api_request("POST", f"/platform/courses/{crs['id']}/complete", token=token)
+                    if r.status_code == 200:
+                        _invalidate_data_cache()
+                        st.success("+20 puncte acordate!" if r.json()["created"] else "Lecția era deja finalizată.")
+                if roles & {"EDITOR_CURS", "ADMIN"}:
+                    rc1, rc2, rc3 = st.columns([1.2, 1.2, 1.0], vertical_alignment="bottom")
+                    cu_id = rc1.number_input("User ID", min_value=1, step=1, value=1, key=f"cr_uid_{crs['id']}")
+                    cu_role = rc2.selectbox("Rol curs", ["STUDENT", "INSTRUCTOR"], key=f"cr_rl_{crs['id']}")
+                    if rc3.button("Atribuie", key=f"cr_btn_{crs['id']}", width="stretch"):
+                        rr = _api_request(
+                            "POST",
+                            f"/platform/courses/{crs['id']}/roles",
+                            token=token,
+                            payload={"userId": int(cu_id), "courseRole": cu_role},
+                        )
+                        if rr.status_code == 201:
+                            _invalidate_data_cache()
+                            st.success("Rol de curs atribuit!")
+    else:
+        st.info("Nu există cursuri încă.")
+
+    st.divider()
+    st.markdown("#### Joc educațional: ROSPIN Space Quiz (+10 pts / întrebare)")
+    q_status, quizzes = _cached_get_json("/platform/games/space-quiz", token)
+    if q_status == 200:
+        for q in quizzes:
+            with st.form(f"quiz_{q['quizId']}"):
+                st.write(f"**{q['question']}**")
+                ans = st.text_input("Răspunsul tău", key=f"ans_{q['quizId']}")
+                if st.form_submit_button("Verifică răspunsul", width="stretch"):
+                    r = _api_request(
+                        "POST",
+                        "/platform/games/space-quiz",
+                        token=token,
+                        payload={"quizId": q["quizId"], "answer": ans},
+                    )
+                    if r.status_code == 200:
+                        res = r.json()
+                        if res["correct"]:
+                            _invalidate_data_cache()
+                            st.success("Corect! +10 puncte!" if res["pointsAwarded"] else "Corect! (Punctele au fost deja acordate.)")
+                        else:
+                            st.warning(res["message"])
+
+
+@st.fragment
+def _render_news_panel(user: dict[str, Any]) -> None:
+    st.subheader("Știri ROSPIN & Ecosistemul Spațial")
+    token = st.session_state.token
+    roles = _user_roles(user)
+    can_edit = bool(roles & {"EDITOR_STIRI", "ADMIN"})
+
+    if can_edit:
+        with st.expander("Scrie o știre nouă (EDITOR_STIRI)", expanded=False), st.form("create_news_form"):
+            nt = st.text_input("Titlu știre", placeholder="ROSPIN lansează noua ediție Academy")
+            nb = st.text_area("Conținut", placeholder="Detalii despre program...")
+            if st.form_submit_button("Salvează ciornă (DRAFT)", type="primary", width="stretch"):
+                r = _api_request("POST", "/platform/news", token=token, payload={"title": nt, "body": nb})
+                if r.status_code == 201:
+                    _invalidate_data_cache()
+                    st.success("Articol salvat ca DRAFT!")
+                else:
+                    st.error(_format_api_error(r))
+
+    n_status, articles = _cached_get_json("/platform/news", token)
+    if n_status == 200 and articles:
+        for art in articles:
+            with st.container(border=True):
+                st.markdown(f"#### {art['title']}  \n`{art['status']}` · Autor: **{art['authorName'] or '—'}**")
+                st.write(art["body"])
+                if can_edit:
+                    nc1, nc2 = st.columns([2, 1], vertical_alignment="bottom")
+                    nst = nc1.selectbox(
+                        "Status editorial",
+                        ["DRAFT", "REVIEW", "PUBLISHED"],
+                        index=["DRAFT", "REVIEW", "PUBLISHED"].index(art["status"]),
+                        key=f"news_st_{art['id']}",
+                    )
+                    if nc2.button("Actualizează", key=f"news_btn_{art['id']}", width="stretch"):
+                        r = _api_request(
+                            "PATCH",
+                            f"/platform/news/{art['id']}/status",
+                            token=token,
+                            payload={"status": nst},
+                        )
+                        if r.status_code == 200:
+                            _invalidate_data_cache()
+                            st.rerun(scope="fragment")
+    else:
+        st.info("Nu există știri publicate încă.")
+
+
 def _render_sidebar(user: dict[str, Any]) -> None:
     with st.sidebar:
         st.html(
@@ -1318,35 +1790,54 @@ def _render_landing() -> None:
 
     my_docs_lbl = _tr("nav_my_docs")
     staff_lbl = _tr("nav_staff")
+    expenses_lbl = _tr("nav_expenses")
+    events_lbl = _tr("nav_events")
+    courses_lbl = _tr("nav_courses")
+    news_lbl = _tr("nav_news")
     admin_lbl = _tr("nav_admin")
 
-    pages = [my_docs_lbl]
+    pages: list[str] = []
+    if roles & {"VOLUNTAR", "RESPONSABIL_VOLUNTARI", "COORDONATOR_FILIALA", "ADMIN"}:
+        pages.append(my_docs_lbl)
     if is_staff:
         pages.append(staff_lbl)
+    if roles & {"VOLUNTAR", "COORDONATOR_FILIALA", "FINANCIAR", "ADMIN"}:
+        pages.append(expenses_lbl)
+    if roles & {"COORDONATOR_FILIALA", "STAFF_EVENIMENT", "PARTICIPANT", "VOLUNTAR", "ADMIN"}:
+        pages.append(events_lbl)
+    if roles & {"EDITOR_CURS", "PARTICIPANT", "VOLUNTAR", "ADMIN"}:
+        pages.append(courses_lbl)
+    pages.append(news_lbl)
     if is_admin:
         pages.append(admin_lbl)
 
     if len(pages) == 1:
-        _render_my_documents(user)
-        return
-
-    if st.session_state.get("nav_page") not in pages:
-        st.session_state.nav_page = pages[0]
-
-    active = (
-        st.segmented_control(
-            "Navigare",
-            options=pages,
-            key="nav_page",
-            label_visibility="collapsed",
+        active = pages[0]
+    else:
+        if st.session_state.get("nav_page") not in pages:
+            st.session_state.nav_page = pages[0]
+        active = (
+            st.segmented_control(
+                "Navigare",
+                options=pages,
+                key="nav_page",
+                label_visibility="collapsed",
+            )
+            or pages[0]
         )
-        or pages[0]
-    )
 
     if active == my_docs_lbl:
         _render_my_documents(user)
     elif active == staff_lbl and is_staff:
         _render_staff_panel()
+    elif active == expenses_lbl:
+        _render_expenses_panel(user)
+    elif active == events_lbl:
+        _render_events_panel(user)
+    elif active == courses_lbl:
+        _render_courses_games_panel(user)
+    elif active == news_lbl:
+        _render_news_panel(user)
     elif active == admin_lbl and is_admin:
         _render_admin_layouts()
 
