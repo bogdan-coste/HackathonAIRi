@@ -9,15 +9,15 @@ from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
 
-from .auth import DbConnection, require_role, user_from_row
-from .domain import (
+from ..core.deps import DbConnection, require_role, user_from_row
+from ..models.domain import (
     Role,
     award_points,
     branch_value,
     log_audit,
     points_balance,
 )
-from .schemas import (
+from ..models.schemas import (
     AuditLogPublic,
     AwardPointsRequest,
     AwardPointsResponse,

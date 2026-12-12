@@ -10,14 +10,16 @@ from __future__ import annotations
 
 import hashlib
 import io
+import json
 import os
 import re
 import sqlite3
 import unicodedata
+from collections.abc import Iterable
 from dataclasses import dataclass
 from datetime import date
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 from xml.sax.saxutils import escape
 
 from reportlab.lib import colors
@@ -37,9 +39,9 @@ from reportlab.platypus import (
     TableStyle,
 )
 
-from .config import settings
-from .database import utcnow
-from .domain import DocumentType
+from ..core.config import settings
+from ..core.database import utcnow
+from ..models.domain import DocumentType
 
 ROSPIN_NAVY = colors.HexColor("#0B2545")
 ROSPIN_ACCENT = colors.HexColor("#134074")
@@ -62,6 +64,7 @@ class TemplateSpec:
     doc_type: DocumentType
     title: str
     description: str
+    slug: str
 
 
 TEMPLATE_SPECS: tuple[TemplateSpec, ...] = (
@@ -72,6 +75,7 @@ TEMPLATE_SPECS: tuple[TemplateSpec, ...] = (
             "Contract scris conform Legii 78/2014 art. 11 alin. 6: părți, activități, "
             "durată, drepturi și obligații, cerințe și condiții de încetare (preaviz 15 zile)."
         ),
+        slug="contract_de_voluntariat",
     ),
     TemplateSpec(
         doc_type=DocumentType.FISA_VOLUNTARIAT,
@@ -80,6 +84,7 @@ TEMPLATE_SPECS: tuple[TemplateSpec, ...] = (
             "Anexă obligatorie (Legea 78/2014 art. 11 alin. 5): descrierea detaliată a "
             "activităților, responsabilităților, programului și coordonatorului."
         ),
+        slug="fisa_de_voluntariat",
     ),
     TemplateSpec(
         doc_type=DocumentType.FISA_PROTECTIE,
@@ -88,6 +93,7 @@ TEMPLATE_SPECS: tuple[TemplateSpec, ...] = (
             "Anexă obligatorie (Legea 78/2014 art. 11 alin. 5): reguli de securitate, "
             "protecție și conduită pe durata activității de voluntariat."
         ),
+        slug="fisa_de_protectie_a_voluntarului",
     ),
     TemplateSpec(
         doc_type=DocumentType.CERTIFICAT,
@@ -96,6 +102,7 @@ TEMPLATE_SPECS: tuple[TemplateSpec, ...] = (
             "Certificat conform Legii 78/2014 art. 10 alin. 4: datele organizației și "
             "voluntarului, numărul contractului, perioada, numărul total de ore și declarația de corectitudine."
         ),
+        slug="certificat_de_voluntariat",
     ),
     TemplateSpec(
         doc_type=DocumentType.RAPORT_ACTIVITATE,
@@ -104,12 +111,18 @@ TEMPLATE_SPECS: tuple[TemplateSpec, ...] = (
             "Anexă la certificat (Legea 78/2014 art. 10 alin. 6): activitățile desfășurate, "
             "responsabilitățile și competențele dobândite."
         ),
+        slug="raport_de_activitate",
     ),
 )
 
 TEMPLATE_SPEC_MAP: dict[DocumentType, TemplateSpec] = {
     spec.doc_type: spec for spec in TEMPLATE_SPECS
 }
+
+
+def document_slug(doc_type: DocumentType) -> str:
+    """Return the lowercase, underscore-separated filename stem for a document type."""
+    return TEMPLATE_SPEC_MAP[doc_type].slug
 
 _FONTS_REGISTERED = False
 _FONT_REGULAR = "Helvetica"
@@ -163,6 +176,85 @@ def documents_dir() -> Path:
     path = settings.database_path.parent / "documents"
     path.mkdir(parents=True, exist_ok=True)
     return path
+
+
+def layouts_dir() -> Path:
+    path = settings.database_path.parent / "layouts"
+    path.mkdir(parents=True, exist_ok=True)
+    return path
+
+
+def layouts_manifest_path() -> Path:
+    return layouts_dir() / "manifest.json"
+
+
+def refresh_layout_manifest(db: sqlite3.Connection) -> Path:
+    """Write an index of every document type and whether a template exists."""
+    rows = db.execute('SELECT * FROM "DocumentTemplate"').fetchall()
+    by_type: dict[str, list[sqlite3.Row]] = {}
+    for row in rows:
+        by_type.setdefault(str(row["docType"]), []).append(row)
+
+    documents: list[dict[str, Any]] = []
+    for spec in TEMPLATE_SPECS:
+        entries = sorted(
+            by_type.get(spec.doc_type.value, []),
+            key=lambda row: int(row["version"]),
+        )
+        active = next((row for row in entries if bool(row["isActive"])), None)
+        current = active or (entries[-1] if entries else None)
+        template_path = Path(current["filePath"]) if current is not None else None
+        layout_path = (
+            layouts_dir() / f"{template_path.stem}.layout.json"
+            if template_path is not None
+            else None
+        )
+        documents.append(
+            {
+                "docType": spec.doc_type.value,
+                "slug": spec.slug,
+                "title": spec.title,
+                "existsAsTemplate": bool(entries),
+                "activeVersion": int(active["version"]) if active is not None else None,
+                "isCustomUpload": bool(current["isCustomUpload"]) if current else False,
+                "templatePath": str(template_path) if template_path else None,
+                "templateFileExists": bool(
+                    template_path is not None and template_path.is_file()
+                ),
+                "layoutPath": (
+                    str(layout_path)
+                    if layout_path is not None and layout_path.is_file()
+                    else None
+                ),
+                "hasLayout": bool(
+                    layout_path is not None and layout_path.is_file()
+                ),
+                "versions": [
+                    {
+                        "version": int(row["version"]),
+                        "isActive": bool(row["isActive"]),
+                        "isCustomUpload": bool(row["isCustomUpload"]),
+                        "hasFile": Path(row["filePath"]).is_file(),
+                    }
+                    for row in entries
+                ],
+            }
+        )
+
+    target = layouts_manifest_path()
+    target.write_text(
+        json.dumps(
+            {
+                "generatedAt": utcnow().isoformat(),
+                "documentsCount": len(documents),
+                "documents": documents,
+            },
+            ensure_ascii=False,
+            indent=2,
+        ),
+        encoding="utf-8",
+    )
+    return target
 
 
 def _styles() -> dict[str, ParagraphStyle]:
@@ -703,7 +795,7 @@ def render_custom_template_pdf(
     try:
         for index in range(len(pdf_doc)):
             page = pdf_doc[index]
-            pil_image = page.render(scale=2.0).to_pil()
+            pil_image = page.render(scale=2).to_pil()
             img_w, img_h = pil_image.size
             scale = min(page_w / img_w, page_h / img_h)
             draw_w = img_w * scale
@@ -813,14 +905,86 @@ def render_custom_template_pdf(
     return buffer.getvalue()
 
 
-def ensure_default_templates(db: sqlite3.Connection) -> None:
-    """Seed the initial ROSPIN Legea 78/2014 PDF templates if none exist yet."""
+def _migrate_template_storage(db: sqlite3.Connection) -> None:
+    """Keep template files in ``templates/`` and generated documents in ``documents/``."""
+    target_dir = templates_dir()
+    generated_dir = documents_dir()
+    if generated_dir.resolve() == target_dir.resolve():
+        return
+
+    rows = db.execute(
+        'SELECT id, docType, version, filePath FROM "DocumentTemplate"'
+    ).fetchall()
+    moved = 0
+    for row in rows:
+        path = Path(row["filePath"])
+        try:
+            in_generated_dir = path.parent.resolve() == generated_dir.resolve()
+        except OSError:
+            in_generated_dir = False
+        if not in_generated_dir or not path.is_file():
+            continue
+
+        slug = document_slug(DocumentType(row["docType"]))
+        new_path = target_dir / f"{slug}_v{int(row['version'])}.pdf"
+        if not new_path.exists():
+            os.replace(path, new_path)
+        old_source = path.with_suffix(".source.pdf")
+        new_source = new_path.with_suffix(".source.pdf")
+        if old_source.is_file() and not new_source.exists():
+            os.replace(old_source, new_source)
+        db.execute(
+            'UPDATE "DocumentTemplate" SET filePath = ? WHERE id = ?',
+            (str(new_path), int(row["id"])),
+        )
+        moved += 1
+    if moved:
+        db.commit()
+
+
+def _migrate_layout_storage() -> None:
+    """Move template ``*.layout.json`` sidecars into ``data/layouts/``."""
+    target_dir = layouts_dir()
+    for source_dir in (templates_dir(), documents_dir()):
+        if source_dir.resolve() == target_dir.resolve():
+            continue
+        for layout in source_dir.glob("*.layout.json"):
+            if not layout.is_file():
+                continue
+            target = target_dir / layout.name
+            if target.exists():
+                target.unlink(missing_ok=True)
+            os.replace(layout, target)
+
+
+def ensure_default_templates(
+    db: sqlite3.Connection,
+    doc_types: Iterable[DocumentType] | None = None,
+    *,
+    seed_missing: bool = True,
+) -> None:
+    """Repair existing templates and optionally seed missing built-in ones.
+
+    ``doc_types`` limits the work to specific document types (``None`` = all).
+    With ``seed_missing=False`` only files/sidecars for existing rows are
+    repaired; no default template is created.
+    """
+    from .pdf_decompose import write_layout_sidecar
+
+    _migrate_template_storage(db)
+    _migrate_layout_storage()
+    selected = set(doc_types) if doc_types is not None else None
+    specs = [
+        spec
+        for spec in TEMPLATE_SPECS
+        if selected is None or spec.doc_type in selected
+    ]
     now = utcnow().isoformat()
     t_dir = templates_dir()
     ctx = blank_context()
     ctx["issue_date"] = date.today().isoformat()
 
-    for spec in TEMPLATE_SPECS:
+    for spec in specs:
         existing = db.execute(
             'SELECT id, filePath FROM "DocumentTemplate" WHERE docType = ? ORDER BY version DESC LIMIT 1',
             (spec.doc_type.value,),
@@ -832,11 +996,17 @@ def ensure_default_templates(db: sqlite3.Connection) -> None:
                 pdf_bytes = render_standard_pdf(spec.doc_type, ctx)
                 path.parent.mkdir(parents=True, exist_ok=True)
                 path.write_bytes(pdf_bytes)
+            if not (layouts_dir() / f"{path.stem}.layout.json").is_file():
+                write_layout_sidecar(path, output_dir=layouts_dir())
+            continue
+
+        if not seed_missing:
             continue
 
         pdf_bytes = render_standard_pdf(spec.doc_type, ctx)
-        file_path = t_dir / f"{spec.doc_type.value.lower()}_v1.pdf"
+        file_path = t_dir / f"{spec.slug}_v1.pdf"
         file_path.write_bytes(pdf_bytes)
+        write_layout_sidecar(file_path, output_dir=layouts_dir())
         db.execute(
             """
             INSERT INTO "DocumentTemplate" (
@@ -855,10 +1025,28 @@ def ensure_default_templates(db: sqlite3.Connection) -> None:
             ),
         )
     db.commit()
+    refresh_layout_manifest(db)
 
 
 def extract_pdf_text(pdf_source: bytes | Path) -> str:
     """Extract readable text from all pages of a PDF for full-text search indexing."""
+    try:
+        import pymupdf
+
+        if isinstance(pdf_source, Path):
+            document = pymupdf.open(str(pdf_source))
+        else:
+            document = pymupdf.open(stream=pdf_source, filetype="pdf")
+        try:
+            parts = [cast(str, page.get_text("text")) for page in document]
+        finally:
+            document.close()
+        text = " ".join(" ".join(parts).split())
+        if text:
+            return text
+    except Exception:  # noqa: BLE001, S110 - fall back to pypdfium2
+        pass
+
     import pypdfium2 as pdfium
 
     source = str(pdf_source) if isinstance(pdf_source, Path) else pdf_source
@@ -1057,7 +1245,7 @@ def render_highlighted_pdf(pdf_path: Path, query: str) -> bytes:
             page_w, page_h = page.get_size()
             c.setPageSize((page_w, page_h))
 
-            pil_image = page.render(scale=2.0).to_pil()
+            pil_image = page.render(scale=2).to_pil()
             c.drawImage(ImageReader(pil_image), 0, 0, width=page_w, height=page_h)
 
             tp = page.get_textpage()
@@ -1136,7 +1324,7 @@ def render_highlighted_page_png(
 
         page = pdf_doc[chosen_index]
         _page_w, page_h = page.get_size()
-        scale = 2.0
+        scale = 2
         base_img = page.render(scale=scale).to_pil().convert("RGBA")
 
         if chosen_boxes:

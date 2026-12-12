@@ -6,7 +6,7 @@ import sqlite3
 from collections.abc import Iterator
 from datetime import UTC, datetime
 
-from .config import settings
+from . import config
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS "User" (
@@ -288,7 +288,7 @@ def utcnow() -> datetime:
 
 
 def connect() -> sqlite3.Connection:
-    conn = sqlite3.connect(settings.database_path, timeout=15)
+    conn = sqlite3.connect(config.settings.database_path, timeout=15)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA foreign_keys = ON")
     return conn
@@ -342,7 +342,7 @@ def _seed_default_policies(conn: sqlite3.Connection) -> None:
 
 
 def init_db() -> None:
-    settings.database_path.parent.mkdir(parents=True, exist_ok=True)
+    config.settings.database_path.parent.mkdir(parents=True, exist_ok=True)
     conn = connect()
     try:
         conn.execute("PRAGMA journal_mode = WAL")

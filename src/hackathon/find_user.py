@@ -17,9 +17,9 @@ import sys
 from pathlib import Path
 from typing import Any
 
-from hackathon.api.config import settings
-from hackathon.api.database import utcnow
-from hackathon.api.security import hash_token
+from hackathon.api.core import config
+from hackathon.api.core.database import utcnow
+from hackathon.api.core.security import hash_token
 
 
 def find_user_by_token(
@@ -47,7 +47,7 @@ def find_user_by_token(
     if not token:
         raise ValueError("Token must not be empty.")
 
-    db_path = Path(database_path) if database_path is not None else settings.database_path
+    db_path = Path(database_path) if database_path is not None else config.settings.database_path
     if not db_path.is_file():
         raise FileNotFoundError(f"SQLite database not found: {db_path}")
 

@@ -5,6 +5,7 @@ from __future__ import annotations
 import streamlit as st
 
 from hackathon.ui.api_client import STAFF_ROLES, init_state, tr, user_roles
+from hackathon.ui.components.chat_widget import render_chat_widget
 from hackathon.ui.components.sidebar import render_sidebar
 from hackathon.ui.theme import inject_theme, render_hero_banner
 from hackathon.ui.views.admin import render_admin_panel
@@ -93,6 +94,8 @@ def _render_authenticated_shell() -> None:
         render_news_panel(user)
     elif active == admin_lbl and is_admin:
         render_admin_panel()
+
+    render_chat_widget(st.session_state.token)
 
 
 def main() -> None:

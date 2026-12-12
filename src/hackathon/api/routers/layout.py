@@ -22,11 +22,16 @@ from fastapi import (
 from fastapi.responses import FileResponse, PlainTextResponse
 from pydantic import ValidationError
 
-from .auth import CurrentUser, DbConnection, require_any_role
-from .config import settings
-from .database import utcnow
-from .domain import Role, log_audit, user_has_role
-from .reproduce_layout import (
+from ..core import config
+from ..core.database import utcnow
+from ..core.deps import CurrentUser, DbConnection, require_any_role
+from ..models.domain import Role, log_audit, user_has_role
+from ..models.schemas import (
+    LayoutAnalyzeResponse,
+    LayoutPageSummary,
+    LayoutValidationResponse,
+)
+from ..services.layout_engine import (
     DOCUMENT_SUFFIXES,
     IMAGE_NAMES,
     PIPELINE_LOCK,
@@ -35,12 +40,8 @@ from .reproduce_layout import (
     build_dynamic_pydantic_model,
     convert_to_pdf,
     get_pipeline,
+    save_document,
     save_page,
-)
-from .schemas import (
-    LayoutAnalyzeResponse,
-    LayoutPageSummary,
-    LayoutValidationResponse,
 )
 
 router = APIRouter(prefix="/layout", tags=["layout"])
@@ -74,7 +75,7 @@ IMAGE_KIND_FILES: dict[ImageKind, str] = {
 
 
 def _layout_root() -> Path:
-    return settings.database_path.parent / "layout_output"
+    return config.settings.database_path.parent / "layout_output"
 
 
 def _doc_dir(doc_id: str) -> Path:
@@ -132,6 +133,56 @@ def _page_dir(doc_dir: Path, page: int) -> Path:
             detail="Page not found.",
         )
     return target
+
+
+def _load_json(path: Path) -> Any:
+    if not path.is_file():
+        return None
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))
+    except ValueError:
+        return None
+
+
+def _page_entry(document: Any, page: int) -> dict[str, Any] | None:
+    """Find one page inside a combined ``layout.json``/``fields.json``."""
+    if not isinstance(document, dict):
+        return None
+    pages = document.get("pages")
+    if not isinstance(pages, list):
+        return None
+    for index, raw_entry in enumerate(pages):
+        if not isinstance(raw_entry, dict):
+            continue
+        entry_page = raw_entry.get("page")
+        if isinstance(entry_page, int):
+            if entry_page == page:
+                return raw_entry
+        elif index + 1 == page:
+            return raw_entry
+    return None
+
+
+def _layout_for_page(document: Any, page: int) -> dict[str, Any] | None:
+    entry = _page_entry(document, page)
+    if entry is not None:
+        return entry
+    # Backwards compatibility: a single raw page dict.
+    if isinstance(document, dict) and "pages" not in document:
+        return document
+    return None
+
+
+def _fields_for_page(document: Any, page: int) -> dict[str, Any] | None:
+    entry = _page_entry(document, page)
+    if entry is not None:
+        schema = entry.get("fields")
+        if isinstance(schema, dict):
+            return schema
+    # Backwards compatibility: a single Pydantic schema object.
+    if isinstance(document, dict) and isinstance(document.get("properties"), dict):
+        return document
+    return None
 
 
 def _read_upload_bytes(upload: UploadFile, allowed_suffixes: set[str]) -> tuple[str, str, bytes]:
@@ -241,17 +292,23 @@ def analyze_layout(
         )
 
     pages: list[LayoutPageSummary] = []
+    layout_pages: list[dict[str, Any]] = []
+    fields_pages: list[dict[str, Any]] = []
+    model_name = f"{_to_pascal_case(doc_id)}Form"
     for fallback, result in enumerate(results, start=1):
         page_number = _page_number(result, fallback)
         page_dir = output_dir / f"page_{page_number:03d}"
-        save_page(result, page_dir)
+        layout, fields_schema = save_page(result, page_dir, model_name=model_name)
+        layout_pages.append({**layout, "page": page_number})
+        if fields_schema is not None:
+            fields_pages.append(
+                {
+                    "page": page_number,
+                    "modelName": model_name,
+                    "fields": fields_schema,
+                }
+            )
 
-        fields_path = page_dir / "fields.json"
-        fields_schema = (
-            json.loads(fields_path.read_text(encoding="utf-8"))
-            if fields_path.is_file()
-            else None
-        )
         blocks = result.get("parsing_res_list", []) if hasattr(result, "get") else []
         available_images = {
             kind: f"/layout/{doc_id}/pages/{page_number}/image/{kind}"
@@ -270,6 +327,13 @@ def analyze_layout(
                 images=available_images,
             )
         )
+
+    save_document(
+        output_dir,
+        source_name=filename,
+        pages=layout_pages,
+        fields_pages=fields_pages,
+    )
 
     meta = {
         "document_id": doc_id,
@@ -312,19 +376,17 @@ def get_page_schema(
     db: DbConnection,
 ) -> dict[str, Any]:
     doc_dir = _authorize_document_access(doc_id, user, db)
-    page_dir = _page_dir(doc_dir, page)
+    _page_dir(doc_dir, page)
 
-    fields_path = page_dir / "fields.json"
-    if fields_path.is_file():
-        return json.loads(fields_path.read_text(encoding="utf-8"))
+    fields_document = _load_json(doc_dir / "fields.json")
+    schema = _fields_for_page(fields_document, page)
+    if schema is not None:
+        return schema
 
-    layout_path = page_dir / "layout.json"
-    if not layout_path.is_file():
-        raise HTTPException(status_code=404, detail="Schema not found.")
-
-    layout = json.loads(layout_path.read_text(encoding="utf-8"))
+    layout_document = _load_json(doc_dir / "layout.json")
+    layout = _layout_for_page(layout_document, page)
     if not isinstance(layout, dict):
-        raise HTTPException(status_code=404, detail="Schema not available for this page.")
+        raise HTTPException(status_code=404, detail="Schema not found.")
 
     model = build_dynamic_pydantic_model(layout, model_name=f"{_to_pascal_case(doc_id)}Form")
     return model.model_json_schema()
@@ -343,15 +405,12 @@ def validate_page_form(
     db: DbConnection,
 ) -> LayoutValidationResponse:
     doc_dir = _authorize_document_access(doc_id, user, db)
-    page_dir = _page_dir(doc_dir, page)
+    _page_dir(doc_dir, page)
 
-    layout_path = page_dir / "layout.json"
-    if not layout_path.is_file():
-        raise HTTPException(status_code=404, detail="Layout not found.")
-
-    layout = json.loads(layout_path.read_text(encoding="utf-8"))
+    layout_document = _load_json(doc_dir / "layout.json")
+    layout = _layout_for_page(layout_document, page)
     if not isinstance(layout, dict):
-        raise HTTPException(status_code=422, detail="Layout format cannot build a form schema.")
+        raise HTTPException(status_code=404, detail="Layout not found.")
 
     meta = _load_meta(doc_dir)
     stem = Path(str(meta.get("filename") or doc_id)).stem
@@ -382,12 +441,13 @@ def get_page_layout(
     db: DbConnection,
 ) -> Any:
     doc_dir = _authorize_document_access(doc_id, user, db)
-    page_dir = _page_dir(doc_dir, page)
+    _page_dir(doc_dir, page)
 
-    layout_path = page_dir / "layout.json"
-    if not layout_path.is_file():
+    layout_document = _load_json(doc_dir / "layout.json")
+    layout = _layout_for_page(layout_document, page)
+    if not isinstance(layout, dict):
         raise HTTPException(status_code=404, detail="Layout JSON not found.")
-    return json.loads(layout_path.read_text(encoding="utf-8"))
+    return layout
 
 
 @router.get(

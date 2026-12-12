@@ -2,7 +2,7 @@
 
 Run from the repository root::
 
-    uv run python -m hackathon.api.seed
+    uv run python -m hackathon.api.services.seed
 
 The seed is idempotent: existing @example.com accounts are reused and missing
 roles are added. All demo accounts use the password ``Parola12345``.
@@ -14,10 +14,10 @@ import sqlite3
 from dataclasses import dataclass
 from datetime import date
 
-from . import validation
-from .database import connect, init_db, utcnow
-from .domain import Branch, Role
-from .security import hash_password
+from ..core import validation
+from ..core.database import connect, init_db, utcnow
+from ..core.security import hash_password
+from ..models.domain import Branch, Role
 
 SEED_PASSWORD = "Parola12345"
 

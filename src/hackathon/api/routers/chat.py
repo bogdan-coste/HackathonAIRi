@@ -2,9 +2,9 @@ from __future__ import annotations
 
 from fastapi import APIRouter
 
-from ..chatbot import active_provider, generate_reply
-from .auth import CurrentUserId
-from .schemas import ChatRequest, ChatResponse, ChatStatusResponse
+from ...chatbot import active_provider, generate_reply
+from ..core.deps import CurrentUserId
+from ..models.schemas import ChatRequest, ChatResponse, ChatStatusResponse
 
 router = APIRouter(prefix="/chat", tags=["chat"])
 

@@ -74,26 +74,48 @@ def render_admin_panel() -> None:
         params_items=(("include_history", str(show_history).lower()),),
     )
     if tpl_status == 200:
+        templates_by_type = {doc_type: [] for doc_type in DOC_TYPES}
         for tpl in tpls:
-            with st.container(border=True):
-                info_col, action_col = st.columns([3.2, 1.3], vertical_alignment="center")
-                badge = "PDF Personalizat (Admin)" if tpl["isCustomUpload"] else "PDF Inițial ROSPIN"
-                status_txt = "Activ" if tpl["isActive"] else "Arhivat"
-                info_col.markdown(
-                    f"**{tpl['title']}** (`{tpl['docType']}`) · **v{tpl['version']}** · `{status_txt}` · `{badge}`  \n"
-                    f"{tpl['description']}"
-                )
-                dl_url = tpl["downloadUrl"]
-                action_col.download_button(
-                    tr("preview_tpl"),
-                    icon=":material/visibility:",
-                    data=lambda u=dl_url, t=token: download_bytes_lazy(u, t),
-                    file_name=f"template_{tpl['docType'].lower()}_v{tpl['version']}.pdf",
-                    mime="application/pdf",
-                    key=f"tpl_dl_{tpl['id']}",
-                    on_click="ignore",
-                    width="stretch",
-                )
+            templates_by_type.setdefault(tpl["docType"], []).append(tpl)
+
+        defined = sum(1 for doc_type in DOC_TYPES if templates_by_type.get(doc_type))
+        st.caption(tr("tpl_summary", defined=defined, total=len(DOC_TYPES)))
+
+        for doc_type in DOC_TYPES:
+            entries = templates_by_type.get(doc_type, [])
+            if not entries:
+                with st.container(border=True):
+                    info_col, _ = st.columns([3.2, 1.3], vertical_alignment="center")
+                    info_col.markdown(
+                        f"**{doc_label(doc_type)}** (`{doc_type}`) · `{tr('tpl_missing_state')}`"
+                    )
+                    info_col.caption(tr("tpl_missing_hint"))
+                continue
+
+            for tpl in entries:
+                with st.container(border=True):
+                    info_col, action_col = st.columns([3.2, 1.3], vertical_alignment="center")
+                    badge = (
+                        "PDF Personalizat (Admin)"
+                        if tpl["isCustomUpload"]
+                        else "PDF Inițial ROSPIN"
+                    )
+                    status_txt = "Activ" if tpl["isActive"] else "Arhivat"
+                    info_col.markdown(
+                        f"**{tpl['title']}** (`{tpl['docType']}`) · **v{tpl['version']}** · `{status_txt}` · `{badge}`  \n"
+                        f"{tpl['description']}"
+                    )
+                    dl_url = tpl["downloadUrl"]
+                    action_col.download_button(
+                        tr("preview_tpl"),
+                        icon=":material/visibility:",
+                        data=lambda u=dl_url, t=token: download_bytes_lazy(u, t),
+                        file_name=f"template_{tpl['docType'].lower()}_v{tpl['version']}.pdf",
+                        mime="application/pdf",
+                        key=f"tpl_dl_{tpl['id']}",
+                        on_click="ignore",
+                        width="stretch",
+                    )
     else:
         st.error(str(tpls))
 

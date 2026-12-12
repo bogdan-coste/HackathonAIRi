@@ -6,6 +6,12 @@ import os
 from dataclasses import dataclass
 from pathlib import Path
 
+from dotenv import load_dotenv
+
+# Load .env before reading any setting so the API honours local overrides the
+# same way the Streamlit client already does.
+load_dotenv()
+
 DEFAULT_DATABASE_PATH = Path("data") / "hackathon.db"
 
 

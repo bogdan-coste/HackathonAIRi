@@ -5,7 +5,7 @@ identity details are attached. The prompt and model are composed with a
 LangChain LCEL chain (``langchain_core``), so enabling LangSmith tracing shows
 the exact system prompt, message history, model call, and parsed output.
 
-Uses DeepSeek or Anthropic when an API key is available. Without a key the
+Uses DeepSeek when a ``DEEPSEEK_API_KEY`` is available. Without a key the
 assistant falls back to answering a few common onboarding questions locally so
 the UI stays usable during development.
 """
@@ -36,14 +36,12 @@ SYSTEM_PROMPT = (
     "answers short and practical."
 )
 
-# LangSmith will trace this prompt, the formatted messages, and the model call.
 CHAT_PROMPT = ChatPromptTemplate.from_messages(
     [
         ("system", SYSTEM_PROMPT),
         MessagesPlaceholder(variable_name="history"),
     ]
 )
-
 
 def _load_env() -> None:
     try:
@@ -58,8 +56,6 @@ def active_provider() -> str | None:
     _load_env()
     if os.getenv("DEEPSEEK_API_KEY"):
         return "DeepSeek"
-    if os.getenv("ANTHROPIC_API_KEY"):
-        return "Anthropic"
     return None
 
 
@@ -97,18 +93,13 @@ def _build_chain(provider: str) -> Runnable:
 
 
 def _build_model(provider: str) -> BaseChatModel:
-    if provider == "DeepSeek":
-        from langchain_deepseek import ChatDeepSeek
+    if provider != "DeepSeek":
+        raise ValueError(f"Unsupported chatbot provider: {provider}")
 
-        return ChatDeepSeek(
-            model=os.getenv("DEEPSEEK_MODEL", "deepseek-chat"),
-            temperature=0.3,
-        )
+    from langchain_deepseek import ChatDeepSeek
 
-    from langchain_anthropic import ChatAnthropic
-
-    return ChatAnthropic(
-        model=os.getenv("ANTHROPIC_MODEL", "claude-sonnet-4-5"),
+    return ChatDeepSeek(
+        model=os.getenv("DEEPSEEK_MODEL", "deepseek-chat"),
         temperature=0.3,
     )
 
@@ -170,13 +161,12 @@ def _fallback_reply(messages: Sequence[Message]) -> str:
         return (
             "I can help with creating an account, CNP and identity document "
             "requirements, age rules, and login problems. This local mode only "
-            "covers common questions; set `DEEPSEEK_API_KEY` or "
-            "`ANTHROPIC_API_KEY` before starting Streamlit to enable full "
-            "conversations."
+            "covers common questions; set `DEEPSEEK_API_KEY` before starting "
+            "Streamlit to enable full conversations."
         )
     return (
         "I'm running in local mode without an LLM key, so I can only answer a few "
         "common questions. Ask me about signup, CNP or identity documents, age "
         "rules, or login. To enable full conversations, set "
-        "`DEEPSEEK_API_KEY` or `ANTHROPIC_API_KEY` and restart Streamlit."
+        "`DEEPSEEK_API_KEY` and restart Streamlit."
     )

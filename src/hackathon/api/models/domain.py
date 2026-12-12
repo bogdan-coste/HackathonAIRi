@@ -7,7 +7,7 @@ import sqlite3
 from enum import StrEnum
 from typing import Any
 
-from .database import utcnow
+from ..core.database import utcnow
 
 
 class Branch(StrEnum):

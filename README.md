@@ -27,6 +27,59 @@ docker compose up --build
 
 ---
 
+## Structura proiectului
+
+```
+Hackathon/
+├── app.py                  # Punctul de intrare Streamlit
+├── src/hackathon/
+│   ├── api/
+│   │   ├── main.py         # Aplicația FastAPI și lifespan
+│   │   ├── core/           # Config, baza de date, securitate, dependențe
+│   │   ├── models/         # Enumerări de domeniu + modele Pydantic
+│   │   ├── routers/        # Rute HTTP: auth, admin, documents/, platform/, ...
+│   │   └── services/       # Motor PDF, motor layout/OCR, seed
+│   ├── ui/                 # Componente și vizualizări Streamlit
+│   ├── locales/            # Traduceri RO / EN
+│   ├── chatbot.py          # Asistentul conversațional (/chat)
+│   └── find_user.py        # Rezolvarea unui token în cont (utilitar)
+├── tests/                  # Suita de teste de acceptare (unittest)
+├── scripts/                # Unelte standalone de layout / randare PDF
+├── assets/
+│   ├── forms/              # Formulare de referință (PDF/PNG/JPG)
+│   └── templates/          # Șabloanele sursă .docx (Legea 78/2014)
+├── docs/                   # Note interne
+├── data/                   # DB SQLite, PDF-uri generate și layout-uri (git-ignored)
+├── Dockerfile
+├── compose.yaml
+└── pyproject.toml
+```
+
+Directorul `data/` este generat la runtime și nu este versionat: conține baza de
+date SQLite, șabloanele PDF implicite, documentele generate și rezultatele
+extragerii de layout.
+
+---
+
+## Unelte de dezvoltare (`scripts/`)
+
+Aceste scripturi nu fac parte din aplicația web și se rulează manual:
+
+```bash
+# Reconstruiește layout-ul într-un singur layout.json + fields.json pentru toate paginile
+uv run python -m hackathon.api.services.layout_engine assets/forms/formular_inscriere_aspero.png
+
+# Randează un PDF completat dintr-un layout combinat, pe baza unui token
+uv run python scripts/render_user_pdf.py \
+  --document-dir data/layout_output/sablon_1_contract_voluntariat-v3
+
+# Randează layout-ul combinat înapoi în PDF (formular gol)
+uv run python -m hackathon.api.services.pdf_decompose \
+  --render data/layout_output/<document>/layout.json
+```
+
+---
+
 ## Configurare (`.env.example`)
 
 Copiază `.env.example` în `.env` dacă dorești să suprascrii valorile implicite (fișierul `.env` este ignorat de Git):
@@ -94,7 +147,7 @@ Toate conturile de test au adrese `@example.com` și parola `Parola12345` (sau p
 
 ```bash
 uv run python -m unittest discover -s tests -v
-uv run ruff check app.py src/hackathon tests
+uv run ruff check app.py src/hackathon scripts tests
 ```
 
 ---

@@ -4,9 +4,9 @@ from __future__ import annotations
 
 from fastapi import APIRouter, Query
 
-from .auth import CurrentUser, DbConnection
-from .domain import points_balance
-from .schemas import PointTransactionPublic
+from ..core.deps import CurrentUser, DbConnection
+from ..models.domain import points_balance
+from ..models.schemas import PointTransactionPublic
 
 router = APIRouter(prefix="/points", tags=["points"])
 

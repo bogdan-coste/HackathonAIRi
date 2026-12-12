@@ -9,19 +9,19 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI, HTTPException, status
 from fastapi.middleware.cors import CORSMiddleware
 
-from .admin import router as admin_router
-from .auth import DbConnection
-from .auth import router as auth_router
-from .chat import router as chat_router
-from .config import settings
-from .database import connect, init_db
-from .documents import router as documents_router
-from .domain import Branch, Role
-from .layout import router as layout_router
-from .pdf_engine import backfill_search_index, ensure_default_templates
-from .platform import router as platform_router
-from .points import router as points_router
-from .schemas import HealthResponse, MetaConfigResponse
+from .core import config
+from .core.database import connect, init_db
+from .core.deps import DbConnection
+from .models.domain import Branch, Role
+from .models.schemas import HealthResponse, MetaConfigResponse
+from .routers.admin import router as admin_router
+from .routers.auth import router as auth_router
+from .routers.chat import router as chat_router
+from .routers.documents import router as documents_router
+from .routers.layout import router as layout_router
+from .routers.platform import router as platform_router
+from .routers.points import router as points_router
+from .services.pdf_templates import backfill_search_index, ensure_default_templates
 
 
 @asynccontextmanager
@@ -29,7 +29,7 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
     init_db()
     db = connect()
     try:
-        ensure_default_templates(db)
+        ensure_default_templates(db, seed_missing=False)
         backfill_search_index(db)
     finally:
         db.close()
@@ -49,7 +49,7 @@ app = FastAPI(
 
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=list(settings.allowed_origins),
+    allow_origins=list(config.settings.allowed_origins),
     allow_credentials=False,
     allow_methods=["*"],
     allow_headers=["*"],
@@ -91,6 +91,6 @@ def meta_config() -> MetaConfigResponse:
     return MetaConfigResponse(
         branches=list(Branch),
         roles=list(Role),
-        minimum_signup_age=settings.minimum_signup_age,
-        demo_mode=settings.demo_mode,
+        minimum_signup_age=config.settings.minimum_signup_age,
+        demo_mode=config.settings.demo_mode,
     )

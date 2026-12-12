@@ -10,14 +10,14 @@ import time
 
 def main() -> None:
     """Initialize SQLite, seed demo data, and launch FastAPI + Streamlit together."""
-    from hackathon.api.database import connect, init_db
-    from hackathon.api.pdf_engine import backfill_search_index, ensure_default_templates
-    from hackathon.api.seed import seed_demo_data
+    from hackathon.api.core.database import connect, init_db
+    from hackathon.api.services.pdf_templates import backfill_search_index, ensure_default_templates
+    from hackathon.api.services.seed import seed_demo_data
 
     init_db()
     db = connect()
     try:
-        ensure_default_templates(db)
+        ensure_default_templates(db, seed_missing=False)
         seed_demo_data(db)
         backfill_search_index(db)
     finally:

@@ -29,16 +29,16 @@ class Tema1AcceptanceTests(unittest.TestCase):
         self.db_path = self.tmp_dir / "test.db"
         os.environ["DATABASE_PATH"] = str(self.db_path)
 
-        from hackathon.api import config
+        from hackathon.api.core import config
 
         config.settings = config.load_settings()
 
         from fastapi.testclient import TestClient
 
-        from hackathon.api.database import connect, init_db
+        from hackathon.api.core.database import connect, init_db
         from hackathon.api.main import app
-        from hackathon.api.pdf_engine import ensure_default_templates
-        from hackathon.api.seed import seed_demo_data
+        from hackathon.api.services.pdf_templates import ensure_default_templates
+        from hackathon.api.services.seed import seed_demo_data
 
         init_db()
         db = connect()
@@ -62,7 +62,7 @@ class Tema1AcceptanceTests(unittest.TestCase):
         return body["user"], {"Authorization": f"Bearer {body['access_token']}"}
 
     def test_full_acceptance_flow_and_rbac(self) -> None:
-        from hackathon.api.pdf_engine import extract_pdf_text
+        from hackathon.api.services.pdf_templates import extract_pdf_text
 
         _, admin_h = self._login_demo("admin")
         _, resp_h = self._login_demo("responsabil.voluntari")
