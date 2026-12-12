@@ -13,8 +13,12 @@
       - "8000:8000"
     environment:
       - QDRANT_URL=http://qdrant:6333
+      - DATABASE_PATH=/app/data/hackathon.db
+    volumes:
+      - app_data:/app/data
     depends_on:
       - qdrant
 
 volumes:
   qdrant_storage:
+  app_data:

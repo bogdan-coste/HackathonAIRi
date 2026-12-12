@@ -7,5 +7,8 @@ COPY . .
 
 RUN pip install --no-cache-dir .
 
+ENV DATABASE_PATH=/app/data/hackathon.db
+
 EXPOSE 8000
-CMD ["python", "app.py"]
+
+CMD ["uvicorn", "hackathon.api.main:app", "--host", "0.0.0.0", "--port", "8000"]

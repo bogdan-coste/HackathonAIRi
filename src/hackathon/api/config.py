@@ -1,0 +1,48 @@
+"""Runtime configuration, loaded from environment variables."""
+
+from __future__ import annotations
+
+import os
+from dataclasses import dataclass
+from pathlib import Path
+
+DEFAULT_DATABASE_PATH = Path("data") / "hackathon.db"
+
+
+def _int_env(name: str, default: int, *, minimum: int = 0) -> int:
+    raw = os.getenv(name)
+    if raw is None or raw.strip() == "":
+        return default
+    try:
+        value = int(raw)
+    except ValueError as exc:
+        raise RuntimeError(f"{name} must be an integer, got {raw!r}") from exc
+    if value < minimum:
+        raise RuntimeError(f"{name} must be >= {minimum}, got {value}")
+    return value
+
+
+def _origins_env(name: str, default: str) -> tuple[str, ...]:
+    raw = os.getenv(name, default)
+    origins = tuple(origin.strip() for origin in raw.split(",") if origin.strip())
+    return origins or ("*",)
+
+
+@dataclass(frozen=True)
+class Settings:
+    database_path: Path
+    session_ttl_days: int
+    minimum_signup_age: int
+    allowed_origins: tuple[str, ...]
+
+
+def load_settings() -> Settings:
+    return Settings(
+        database_path=Path(os.getenv("DATABASE_PATH", str(DEFAULT_DATABASE_PATH))),
+        session_ttl_days=_int_env("SESSION_TTL_DAYS", 7, minimum=1),
+        minimum_signup_age=_int_env("MINIMUM_SIGNUP_AGE", 18, minimum=0),
+        allowed_origins=_origins_env("ALLOWED_ORIGINS", "*"),
+    )
+
+
+settings = load_settings()
