@@ -74,3 +74,21 @@ def age_on(birth_date: date, today: date | None = None) -> int:
 
 def is_minor(birth_date: date, today: date | None = None) -> bool:
     return age_on(birth_date, today) < 18
+
+
+def mask_cnp(value: str) -> str:
+    if len(value) < 7:
+        return "****"
+    return f"{value[:3]}******{value[-4:]}"
+
+
+def mask_id_document(series: str, number: str) -> tuple[str, str]:
+    masked_num = f"****{number[-2:]}" if len(number) >= 2 else "****"
+    return "**", masked_num
+
+
+def mask_address(value: str) -> str:
+    parts = [p.strip() for p in value.split(",") if p.strip()]
+    if len(parts) >= 2:
+        return f"***, {parts[-1]}"
+    return "***"

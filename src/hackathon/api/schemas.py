@@ -8,7 +8,6 @@ from typing import Any, Literal
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from . import validation
-from .config import settings
 from .domain import Branch, ContractStatus, DocumentType, Role
 
 
@@ -76,6 +75,10 @@ class SignupRequest(BaseModel):
         max_length=128,
         description="At least 10 characters, including a letter and a digit.",
     )
+    parent_name: str | None = Field(default=None, max_length=120)
+    parent_cnp: str | None = Field(default=None, max_length=13)
+    parent_contact: str | None = Field(default=None, max_length=120)
+    parent_consent_given: bool = False
 
     @field_validator("full_name")
     @classmethod
@@ -148,11 +151,6 @@ class SignupRequest(BaseModel):
     def _validate_identity(self) -> SignupRequest:
         if self.date_of_birth > date.today():
             raise ValueError("date_of_birth cannot be in the future.")
-        if validation.age_on(self.date_of_birth) < settings.minimum_signup_age:
-            raise ValueError(
-                "Signup requires an age of at least "
-                f"{settings.minimum_signup_age} years."
-            )
         return self
 
 
@@ -457,3 +455,104 @@ class PolicySettingUpdate(BaseModel):
     model_config = ConfigDict(str_strip_whitespace=True, extra="forbid")
 
     value: str = Field(min_length=1, max_length=100)
+
+
+class DocumentStatusUpdate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    status: ContractStatus
+
+
+class StaffCreateVolunteerRequest(BaseModel):
+    """Volunteer profile ('Fișa voluntarului') created by staff or via onboarding link."""
+
+    model_config = ConfigDict(str_strip_whitespace=True, extra="forbid")
+
+    full_name: str = Field(min_length=3, max_length=120, examples=["Ana Popescu"])
+    cnp: str = Field(max_length=13, examples=["2990101123457"])
+    id_document_series: str = Field(max_length=2, examples=["CJ"])
+    id_document_number: str = Field(max_length=9, examples=["123456"])
+    address: str = Field(min_length=10, max_length=250)
+    date_of_birth: date
+    branch: Branch | None = None
+    email: str = Field(max_length=254, examples=["ana.popescu@example.com"])
+    phone: str = Field(max_length=24, examples=["+40712345678"])
+    parent_name: str | None = Field(default=None, max_length=120)
+    parent_cnp: str | None = Field(default=None, max_length=13)
+    parent_contact: str | None = Field(default=None, max_length=120)
+    parent_consent_given: bool = False
+
+    @field_validator("full_name")
+    @classmethod
+    def _validate_full_name(cls, value: str) -> str:
+        normalized = validation.normalize_full_name(value)
+        parts = normalized.split(" ")
+        if len(parts) < 2 or any(len(part) < 2 for part in parts):
+            raise ValueError("Provide both the family name and the given name.")
+        if any(char.isdigit() for char in normalized):
+            raise ValueError("Full name must not contain digits.")
+        return normalized
+
+    @field_validator("cnp", mode="before")
+    @classmethod
+    def _normalize_cnp(cls, value: object) -> object:
+        return validation.normalize_cnp(value) if isinstance(value, str) else value
+
+    @field_validator("cnp")
+    @classmethod
+    def _validate_cnp(cls, value: str) -> str:
+        normalized = validation.normalize_cnp(value)
+        if not validation.is_valid_cnp(normalized):
+            raise ValueError("CNP must contain exactly 13 digits.")
+        return normalized
+
+    @field_validator("id_document_series")
+    @classmethod
+    def _validate_series(cls, value: str) -> str:
+        normalized = validation.normalize_document_series(value)
+        if not validation.is_valid_document_series(normalized):
+            raise ValueError("Document series must be exactly 2 letters or digits.")
+        return normalized
+
+    @field_validator("id_document_number")
+    @classmethod
+    def _validate_number(cls, value: str) -> str:
+        normalized = validation.normalize_document_number(value)
+        if not validation.is_valid_document_number(normalized):
+            raise ValueError("Document number must contain 6 to 9 letters or digits.")
+        return normalized
+
+    @field_validator("email")
+    @classmethod
+    def _validate_email(cls, value: str) -> str:
+        normalized = value.strip().lower()
+        if not validation.is_valid_email(normalized):
+            raise ValueError("Enter a valid email address.")
+        return normalized
+
+    @field_validator("phone")
+    @classmethod
+    def _validate_phone(cls, value: str) -> str:
+        normalized = validation.normalize_phone(value)
+        if not validation.is_valid_phone(normalized):
+            raise ValueError("Enter a valid phone number, e.g. +40712345678.")
+        return normalized
+
+    @model_validator(mode="after")
+    def _validate_birth(self) -> StaffCreateVolunteerRequest:
+        if self.date_of_birth > date.today():
+            raise ValueError("date_of_birth cannot be in the future.")
+        return self
+
+
+class OnboardingLinkRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    branch: Branch | None = None
+
+
+class OnboardingLinkPublic(BaseModel):
+    token: str
+    branch: Branch | None
+    createdAt: datetime
+    used: bool

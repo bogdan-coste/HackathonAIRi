@@ -6,6 +6,7 @@ import csv
 import html
 import io
 import re
+import secrets
 import sqlite3
 from datetime import date, datetime
 from pathlib import Path
@@ -24,8 +25,14 @@ from fastapi import (
 )
 from fastapi.responses import FileResponse
 
-from . import validation
-from .auth import CurrentUser, DbConnection, require_any_role, require_role
+from . import security, validation
+from .auth import (
+    CurrentUser,
+    DbConnection,
+    require_any_role,
+    require_role,
+    user_from_row,
+)
 from .database import utcnow
 from .domain import (
     ContractStatus,
@@ -51,13 +58,18 @@ from .pdf_engine import (
 from .schemas import (
     DemoUserPublic,
     DocumentSearchResult,
+    DocumentStatusUpdate,
     DocumentTemplatePublic,
     GeneratedDocumentPublic,
     GenerateDocumentRequest,
+    OnboardingLinkPublic,
+    OnboardingLinkRequest,
     ParentalConsentPublic,
     ParentalConsentRequest,
     PolicySettingPublic,
     PolicySettingUpdate,
+    StaffCreateVolunteerRequest,
+    UserPublic,
     UserRolePublic,
     VolunteerHoursPublic,
     VolunteerHoursRequest,
@@ -79,6 +91,45 @@ MAX_TEMPLATE_PDF_BYTES = 25 * 1024 * 1024  # 25 MB
 
 def _is_staff(db: sqlite3.Connection, user_id: int) -> bool:
     return any(user_has_role(db, user_id, role) for role in STAFF_ROLES)
+
+
+def _staff_allowed_branches(db: sqlite3.Connection, user_id: int) -> set[str] | None:
+    """Return ``None`` if the staff user has all-branches access, or the set of allowed branches.
+
+    Returns an empty set if the user holds no staff roles.
+    """
+    roles = list_user_roles(db, user_id)
+    staff_entries = [r for r in roles if r["role"] in {sr.value for sr in STAFF_ROLES}]
+    if not staff_entries:
+        return set()
+    if any(r["branch"] is None for r in staff_entries):
+        return None
+    return {str(r["branch"]) for r in staff_entries if r["branch"]}
+
+
+def _can_staff_access_branch(
+    db: sqlite3.Connection,
+    staff_user_id: int,
+    target_branch: str | None,
+) -> bool:
+    allowed = _staff_allowed_branches(db, staff_user_id)
+    if allowed is None:
+        return True
+    if not allowed:
+        return False
+    return bool(target_branch and target_branch in allowed)
+
+
+def _require_staff_branch_access(
+    db: sqlite3.Connection,
+    staff_user_id: int,
+    target_branch: str | None,
+) -> None:
+    if not _can_staff_access_branch(db, staff_user_id, target_branch):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Nu aveți permisiuni pentru voluntarii din această filială.",
+        )
 
 
 def _policy_int(db: sqlite3.Connection, key: str, default: int) -> int:
@@ -185,6 +236,7 @@ def _build_fill_context(
     db: sqlite3.Connection,
     target_user: sqlite3.Row,
     *,
+    doc_type: DocumentType,
     registry_number: str,
     issue_date: str,
     template_version: int,
@@ -202,6 +254,9 @@ def _build_fill_context(
     if contract_row is not None:
         contract_number = contract_row["registryNumber"]
         contract_date = contract_row["createdAt"][:10]
+    elif doc_type in {DocumentType.CERTIFICAT, DocumentType.RAPORT_ACTIVITATE}:
+        contract_number = "—"
+        contract_date = "—"
     else:
         contract_number = registry_number
         contract_date = issue_date
@@ -247,16 +302,132 @@ def _build_fill_context(
     }
 
 
+def _unique_username_for_volunteer(db: sqlite3.Connection, email: str, full_name: str) -> str:
+    base = re.sub(r"[^A-Za-z0-9._-]", "", email.split("@")[0].lower())
+    if len(base) < 3:
+        base = re.sub(r"[^A-Za-z0-9]", "", full_name.lower())[:20] or "voluntar"
+    base = base[:24]
+    candidate = base
+    suffix = 1
+    while db.execute('SELECT 1 FROM "User" WHERE username = ?', (candidate,)).fetchone():
+        candidate = f"{base}{suffix}"
+        suffix += 1
+    return candidate
+
+
+def _insert_volunteer_record(
+    db: sqlite3.Connection,
+    payload: StaffCreateVolunteerRequest,
+    *,
+    actor_id: int | None,
+    branch_override: str | None = None,
+    audit_action: str = "volunteer.created",
+) -> UserPublic:
+    unique_checks = (
+        ("email", 'SELECT 1 FROM "User" WHERE email = ?', payload.email),
+        ("phone", 'SELECT 1 FROM "User" WHERE phone = ?', payload.phone),
+        ("cnp", 'SELECT 1 FROM "User" WHERE cnp = ?', payload.cnp),
+    )
+    for field, query, value in unique_checks:
+        if db.execute(query, (value,)).fetchone():
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail={"field": field, "message": f"'{field}' is already registered."},
+            )
+    doc_exists = db.execute(
+        'SELECT 1 FROM "User" WHERE id_document_series = ? AND id_document_number = ?',
+        (payload.id_document_series, payload.id_document_number),
+    ).fetchone()
+    if doc_exists:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail={"field": "id_document", "message": "Identity document already registered."},
+        )
+
+    username = _unique_username_for_volunteer(db, payload.email, payload.full_name)
+    branch_val = branch_override or (payload.branch.value if payload.branch else None)
+    now = utcnow().isoformat()
+
+    cursor = db.execute(
+        """
+        INSERT INTO "User" (
+            email, name, birthDate, branch, createdAt,
+            username, phone, password_hash, cnp,
+            id_document_series, id_document_number, address, is_minor
+        )
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        """,
+        (
+            payload.email,
+            payload.full_name,
+            payload.date_of_birth.isoformat(),
+            branch_val,
+            now,
+            username,
+            payload.phone,
+            security.hash_password(secrets.token_urlsafe(16)),
+            payload.cnp,
+            payload.id_document_series,
+            payload.id_document_number,
+            payload.address,
+            int(validation.is_minor(payload.date_of_birth)),
+        ),
+    )
+    user_id = int(cursor.lastrowid or 0)
+    db.execute(
+        'INSERT OR IGNORE INTO "UserRole" (userId, role, branch) VALUES (?, ?, ?)',
+        (user_id, Role.VOLUNTAR.value, branch_val or ""),
+    )
+    if (payload.parent_name or "").strip():
+        db.execute(
+            """
+            INSERT INTO "ParentalConsent" (
+                userId, parentName, parentCnp, parentContact,
+                consentGiven, consentAt, recordedBy
+            )
+            VALUES (?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                user_id,
+                (payload.parent_name or "").strip(),
+                (payload.parent_cnp or "").strip(),
+                (payload.parent_contact or "").strip(),
+                int(payload.parent_consent_given),
+                now if payload.parent_consent_given else None,
+                actor_id,
+            ),
+        )
+    log_audit(
+        db,
+        actor_id=actor_id,
+        action=audit_action,
+        entity="User",
+        entity_id=user_id,
+        details={"email": payload.email, "branch": branch_val},
+    )
+    db.commit()
+    row = db.execute('SELECT * FROM "User" WHERE id = ?', (user_id,)).fetchone()
+    return user_from_row(db, row)
+
+
 @router.get(
     "/volunteers",
     response_model=list[DemoUserPublic],
-    summary="List users for volunteer document & hours management (staff only)",
+    summary="List users for volunteer document & hours management (branch-scoped for coordinators)",
 )
 def list_volunteers_for_staff(
-    _staff: StaffUser,
+    staff: StaffUser,
     db: DbConnection,
 ) -> list[DemoUserPublic]:
-    rows = db.execute('SELECT * FROM "User" ORDER BY name, id').fetchall()
+    allowed_branches = _staff_allowed_branches(db, int(staff["id"]))
+    if allowed_branches is None:
+        rows = db.execute('SELECT * FROM "User" ORDER BY name, id').fetchall()
+    else:
+        placeholders = ", ".join("?" for _ in allowed_branches)
+        rows = db.execute(
+            f'SELECT * FROM "User" WHERE branch IN ({placeholders}) ORDER BY name, id',
+            sorted(allowed_branches),
+        ).fetchall()
     return [
         DemoUserPublic(
             id=int(row["id"]),
@@ -272,6 +443,131 @@ def list_volunteers_for_staff(
         )
         for row in rows
     ]
+
+
+@router.get(
+    "/volunteers/{user_id}",
+    response_model=UserPublic,
+    summary="Get volunteer profile (PII masked unless viewer is owner or authorized staff)",
+)
+def get_volunteer_profile(
+    user_id: int,
+    user: CurrentUser,
+    db: DbConnection,
+) -> UserPublic:
+    row = db.execute('SELECT * FROM "User" WHERE id = ?', (user_id,)).fetchone()
+    if row is None:
+        raise HTTPException(status_code=404, detail="Volunteer not found.")
+    is_owner = int(user["id"]) == user_id
+    can_see_pii = is_owner or _can_staff_access_branch(db, int(user["id"]), row["branch"])
+    return user_from_row(db, row, mask_pii=not can_see_pii)
+
+
+@router.post(
+    "/volunteers",
+    response_model=UserPublic,
+    status_code=status.HTTP_201_CREATED,
+    summary="Add a new volunteer ('Fișa voluntarului') by staff",
+)
+def create_volunteer_by_staff(
+    payload: StaffCreateVolunteerRequest,
+    staff: StaffUser,
+    db: DbConnection,
+) -> UserPublic:
+    allowed = _staff_allowed_branches(db, int(staff["id"]))
+    target_branch = payload.branch.value if payload.branch else None
+    if allowed is not None:
+        if target_branch is None and len(allowed) == 1:
+            target_branch = next(iter(allowed))
+        _require_staff_branch_access(db, int(staff["id"]), target_branch)
+
+    return _insert_volunteer_record(
+        db,
+        payload,
+        actor_id=int(staff["id"]),
+        branch_override=target_branch,
+        audit_action="volunteer.created",
+    )
+
+
+@router.post(
+    "/onboarding-links",
+    response_model=OnboardingLinkPublic,
+    status_code=status.HTTP_201_CREATED,
+    summary="Generate a unique self-onboarding link for 'Fișa voluntarului' (staff only)",
+)
+def create_onboarding_link(
+    payload: OnboardingLinkRequest,
+    staff: StaffUser,
+    db: DbConnection,
+) -> OnboardingLinkPublic:
+    allowed = _staff_allowed_branches(db, int(staff["id"]))
+    branch_val = payload.branch.value if payload.branch else None
+    if allowed is not None:
+        if branch_val is None and len(allowed) == 1:
+            branch_val = next(iter(allowed))
+        _require_staff_branch_access(db, int(staff["id"]), branch_val)
+
+    token = secrets.token_urlsafe(18)
+    now = utcnow()
+    db.execute(
+        """
+        INSERT INTO "VolunteerOnboardingToken" (token, branch, createdBy, createdAt)
+        VALUES (?, ?, ?, ?)
+        """,
+        (token, branch_val, staff["id"], now.isoformat()),
+    )
+    log_audit(
+        db,
+        actor_id=int(staff["id"]),
+        action="volunteer.onboarding_link_created",
+        entity="VolunteerOnboardingToken",
+        entity_id=token[:12],
+        details={"branch": branch_val},
+    )
+    db.commit()
+    return OnboardingLinkPublic(
+        token=token,
+        branch=payload.branch if payload.branch else (branch_val or None),  # type: ignore[arg-type]
+        createdAt=now,
+        used=False,
+    )
+
+
+@router.post(
+    "/onboarding/{token}",
+    response_model=UserPublic,
+    status_code=status.HTTP_201_CREATED,
+    summary="Submit 'Fișa voluntarului' via a unique onboarding link",
+)
+def submit_onboarding_form(
+    token: str,
+    payload: StaffCreateVolunteerRequest,
+    db: DbConnection,
+) -> UserPublic:
+    row = db.execute(
+        'SELECT * FROM "VolunteerOnboardingToken" WHERE token = ?',
+        (token,),
+    ).fetchone()
+    if row is None or row["usedAt"] is not None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Link-ul de înscriere este invalid sau a fost deja folosit.",
+        )
+
+    created = _insert_volunteer_record(
+        db,
+        payload,
+        actor_id=None,
+        branch_override=row["branch"] or (payload.branch.value if payload.branch else None),
+        audit_action="volunteer.onboarded_via_link",
+    )
+    db.execute(
+        'UPDATE "VolunteerOnboardingToken" SET usedBy = ?, usedAt = ? WHERE id = ?',
+        (created.id, utcnow().isoformat(), row["id"]),
+    )
+    db.commit()
+    return created
 
 
 # ---------------------------------------------------------------------------
@@ -438,28 +734,25 @@ def upload_template_pdf(
     "/generate",
     response_model=list[GeneratedDocumentPublic],
     status_code=status.HTTP_201_CREATED,
-    summary="Generate filled PDF document(s) with user data and registry number",
+    summary="Generate filled PDF document(s) with user data and registry number (staff only)",
 )
 def generate_documents(
     payload: GenerateDocumentRequest,
-    user: CurrentUser,
+    staff: StaffUser,
     db: DbConnection,
 ) -> list[GeneratedDocumentPublic]:
     ensure_default_templates(db)
 
-    target_user_id = payload.userId if payload.userId is not None else int(user["id"])
-    if target_user_id != int(user["id"]) and not _is_staff(db, int(user["id"])):
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="You can only generate documents for your own account.",
-        )
-
+    target_user_id = payload.userId if payload.userId is not None else int(staff["id"])
     target_user = db.execute(
         'SELECT * FROM "User" WHERE id = ?',
         (target_user_id,),
     ).fetchone()
     if target_user is None:
         raise HTTPException(status_code=404, detail="Target user not found.")
+
+    if target_user_id != int(staff["id"]):
+        _require_staff_branch_access(db, int(staff["id"]), target_user["branch"])
 
     parent_consent = _enforce_minor_policy(db, target_user)
 
@@ -506,6 +799,7 @@ def generate_documents(
             ctx = _build_fill_context(
                 db,
                 target_user,
+                doc_type=dt,
                 registry_number=reg_no,
                 issue_date=issue_date,
                 template_version=int(tpl["version"]),
@@ -552,7 +846,7 @@ def generate_documents(
                     contract_doc_id,
                     str(out_path),
                     digest,
-                    user["id"],
+                    staff["id"],
                     now.isoformat(),
                 ),
             )
@@ -577,7 +871,7 @@ def generate_documents(
 
             log_audit(
                 db,
-                actor_id=user["id"],
+                actor_id=staff["id"],
                 action="document.generated",
                 entity="GeneratedDocument",
                 entity_id=doc_id,
@@ -615,15 +909,19 @@ def generate_documents(
 @router.get(
     "",
     response_model=list[GeneratedDocumentPublic],
-    summary="List generated documents (own documents for volunteers, all for staff)",
+    summary="List generated documents (own for volunteers, branch-scoped for coordinators)",
 )
 def list_documents(
     user: CurrentUser,
     db: DbConnection,
     user_id: Annotated[int | None, Query()] = None,
+    created_by: Annotated[int | None, Query()] = None,
     doc_type: Annotated[DocumentType | None, Query()] = None,
 ) -> list[GeneratedDocumentPublic]:
     staff = _is_staff(db, int(user["id"]))
+    clauses: list[str] = []
+    params: list[Any] = []
+
     if not staff:
         if user_id is not None and user_id != int(user["id"]):
             raise HTTPException(
@@ -631,12 +929,24 @@ def list_documents(
                 detail="Volunteers can only view their own documents.",
             )
         user_id = int(user["id"])
+        created_by = None
+    else:
+        allowed_branches = _staff_allowed_branches(db, int(user["id"]))
+        if allowed_branches is not None:
+            placeholders = ", ".join("?" for _ in allowed_branches)
+            clauses.append(
+                f"(u.branch IN ({placeholders}) OR d.userId = ? OR d.createdBy = ?)"
+            )
+            params.extend(sorted(allowed_branches))
+            params.append(int(user["id"]))
+            params.append(int(user["id"]))
 
-    clauses: list[str] = []
-    params: list[Any] = []
     if user_id is not None:
         clauses.append("d.userId = ?")
         params.append(user_id)
+    if created_by is not None:
+        clauses.append("d.createdBy = ?")
+        params.append(created_by)
     if doc_type is not None:
         clauses.append("d.docType = ?")
         params.append(doc_type.value)
@@ -648,7 +958,7 @@ def list_documents(
         FROM "GeneratedDocument" d
         JOIN "User" u ON u.id = d.userId
         {where}
-        ORDER BY d.id DESC
+        ORDER BY d.createdAt DESC, d.id DESC
         """,
         params,
     ).fetchall()
@@ -716,10 +1026,10 @@ def _format_safe_snippet(raw_snippet: str | None) -> str:
 @router.get(
     "/search",
     response_model=list[DocumentSearchResult],
-    summary="Full-text keyword search across generated PDFs (staff only)",
+    summary="Full-text keyword search across generated PDFs (branch-scoped for coordinators)",
 )
 def search_documents(
-    _staff: StaffUser,
+    staff: StaffUser,
     db: DbConnection,
     q: Annotated[str, Query(min_length=1, max_length=200)],
     limit: Annotated[int, Query(ge=1, le=200)] = 50,
@@ -730,9 +1040,18 @@ def search_documents(
     if not fts_query:
         return []
 
+    allowed_branches = _staff_allowed_branches(db, int(staff["id"]))
+    branch_clause = ""
+    params: list[Any] = [_MARK_START, _MARK_END, fts_query]
+    if allowed_branches is not None:
+        placeholders = ", ".join("?" for _ in allowed_branches)
+        branch_clause = f"AND u.branch IN ({placeholders})"
+        params.extend(sorted(allowed_branches))
+    params.append(limit)
+
     try:
         rows = db.execute(
-            """
+            f"""
             SELECT
                 d.*,
                 u.name AS userName,
@@ -749,10 +1068,11 @@ def search_documents(
             JOIN "GeneratedDocument" d ON d.id = "DocumentSearchIndex".documentId
             JOIN "User" u ON u.id = d.userId
             WHERE "DocumentSearchIndex" MATCH ?
+            {branch_clause}
             ORDER BY rank
             LIMIT ?
             """,
-            (_MARK_START, _MARK_END, fts_query, limit),
+            params,
         ).fetchall()
     except sqlite3.OperationalError as exc:
         raise HTTPException(
@@ -775,15 +1095,23 @@ def search_documents(
 
 @router.get(
     "/registry/export.csv",
-    summary="Export the document registry as CSV (staff only)",
+    summary="Export the document registry as CSV (branch-scoped for coordinators)",
     responses={200: {"content": {"text/csv": {}}}},
 )
 def export_registry_csv(
-    _staff: StaffUser,
+    staff: StaffUser,
     db: DbConnection,
 ) -> Response:
+    allowed_branches = _staff_allowed_branches(db, int(staff["id"]))
+    where_clause = ""
+    params: list[Any] = []
+    if allowed_branches is not None:
+        placeholders = ", ".join("?" for _ in allowed_branches)
+        where_clause = f"WHERE u.branch IN ({placeholders})"
+        params.extend(sorted(allowed_branches))
+
     rows = db.execute(
-        """
+        f"""
         SELECT
             d.registryNumber,
             d.createdAt,
@@ -796,8 +1124,10 @@ def export_registry_csv(
             d.sha256Hash
         FROM "GeneratedDocument" d
         JOIN "User" u ON u.id = d.userId
+        {where_clause}
         ORDER BY d.registryYear, d.registrySequence
-        """
+        """,
+        params,
     ).fetchall()
 
     buf = io.StringIO()
@@ -837,9 +1167,90 @@ def export_registry_csv(
     )
 
 
+def _load_authorized_document(
+    db: sqlite3.Connection,
+    doc_id: int,
+    user: sqlite3.Row,
+) -> sqlite3.Row:
+    row = db.execute(
+        """
+        SELECT d.*, u.name AS userName, u.branch AS userBranch
+        FROM "GeneratedDocument" d
+        JOIN "User" u ON u.id = d.userId
+        WHERE d.id = ?
+        """,
+        (doc_id,),
+    ).fetchone()
+    if row is None:
+        raise HTTPException(status_code=404, detail="Document not found.")
+
+    is_owner = int(row["userId"]) == int(user["id"])
+    if not is_owner and not _can_staff_access_branch(db, int(user["id"]), row["userBranch"]):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="You do not have permission to access this document.",
+        )
+    return row
+
+
+@router.patch(
+    "/{doc_id}/status",
+    response_model=GeneratedDocumentPublic,
+    summary="Update a document/contract lifecycle status (DRAFT/GENERATED/SIGNED/ACTIVE/ENDED)",
+)
+def update_document_status(
+    doc_id: int,
+    payload: DocumentStatusUpdate,
+    staff: StaffUser,
+    db: DbConnection,
+) -> GeneratedDocumentPublic:
+    row = db.execute(
+        """
+        SELECT d.*, u.name AS userName, u.branch AS userBranch
+        FROM "GeneratedDocument" d
+        JOIN "User" u ON u.id = d.userId
+        WHERE d.id = ?
+        """,
+        (doc_id,),
+    ).fetchone()
+    if row is None:
+        raise HTTPException(status_code=404, detail="Document not found.")
+
+    _require_staff_branch_access(db, int(staff["id"]), row["userBranch"])
+    previous = row["status"]
+    db.execute(
+        'UPDATE "GeneratedDocument" SET status = ? WHERE id = ?',
+        (payload.status.value, doc_id),
+    )
+    log_audit(
+        db,
+        actor_id=int(staff["id"]),
+        action="document.status_updated",
+        entity="GeneratedDocument",
+        entity_id=doc_id,
+        details={
+            "registryNumber": row["registryNumber"],
+            "from": previous,
+            "to": payload.status.value,
+        },
+    )
+    db.commit()
+
+    updated = db.execute(
+        """
+        SELECT d.*, u.name AS userName
+        FROM "GeneratedDocument" d
+        JOIN "User" u ON u.id = d.userId
+        WHERE d.id = ?
+        """,
+        (doc_id,),
+    ).fetchone()
+    return _doc_from_row(updated)
+
+
 @router.get(
     "/{doc_id}/download",
-    summary="Download a generated PDF document (owner or staff only)",
+    summary="Download a generated PDF document (owner or branch-authorized staff only)",
     responses={200: {"content": {"application/pdf": {}}}},
 )
 def download_document(
@@ -847,19 +1258,7 @@ def download_document(
     user: CurrentUser,
     db: DbConnection,
 ) -> FileResponse:
-    row = db.execute(
-        'SELECT * FROM "GeneratedDocument" WHERE id = ?',
-        (doc_id,),
-    ).fetchone()
-    if row is None:
-        raise HTTPException(status_code=404, detail="Document not found.")
-
-    if int(row["userId"]) != int(user["id"]) and not _is_staff(db, int(user["id"])):
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="You do not have permission to download another volunteer's document.",
-        )
-
+    row = _load_authorized_document(db, doc_id, user)
     file_path = Path(row["filePath"])
     if not file_path.is_file():
         raise HTTPException(status_code=404, detail="PDF file not found on disk.")
@@ -880,19 +1279,7 @@ def download_highlighted_document(
     user: CurrentUser,
     db: DbConnection,
 ) -> Response:
-    row = db.execute(
-        'SELECT * FROM "GeneratedDocument" WHERE id = ?',
-        (doc_id,),
-    ).fetchone()
-    if row is None:
-        raise HTTPException(status_code=404, detail="Document not found.")
-
-    if int(row["userId"]) != int(user["id"]) and not _is_staff(db, int(user["id"])):
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="You do not have permission to access another volunteer's document.",
-        )
-
+    row = _load_authorized_document(db, doc_id, user)
     file_path = Path(row["filePath"])
     if not file_path.is_file():
         raise HTTPException(status_code=404, detail="PDF file not found on disk.")
@@ -919,19 +1306,7 @@ def preview_highlighted_document(
     db: DbConnection,
     page: Annotated[int | None, Query(ge=1)] = None,
 ) -> Response:
-    row = db.execute(
-        'SELECT * FROM "GeneratedDocument" WHERE id = ?',
-        (doc_id,),
-    ).fetchone()
-    if row is None:
-        raise HTTPException(status_code=404, detail="Document not found.")
-
-    if int(row["userId"]) != int(user["id"]) and not _is_staff(db, int(user["id"])):
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="You do not have permission to access another volunteer's document.",
-        )
-
+    row = _load_authorized_document(db, doc_id, user)
     file_path = Path(row["filePath"])
     if not file_path.is_file():
         raise HTTPException(status_code=404, detail="PDF file not found on disk.")
@@ -966,9 +1341,10 @@ def log_volunteer_hours(
     staff: StaffUser,
     db: DbConnection,
 ) -> VolunteerHoursPublic:
-    target = db.execute('SELECT 1 FROM "User" WHERE id = ?', (user_id,)).fetchone()
+    target = db.execute('SELECT id, branch FROM "User" WHERE id = ?', (user_id,)).fetchone()
     if target is None:
         raise HTTPException(status_code=404, detail="User not found.")
+    _require_staff_branch_access(db, int(staff["id"]), target["branch"])
 
     now = utcnow().isoformat()
     cursor = db.execute(
@@ -1028,7 +1404,12 @@ def get_volunteer_hours(
     user: CurrentUser,
     db: DbConnection,
 ) -> VolunteerHoursSummary:
-    if user_id != int(user["id"]) and not _is_staff(db, int(user["id"])):
+    target = db.execute('SELECT id, branch FROM "User" WHERE id = ?', (user_id,)).fetchone()
+    if target is None:
+        raise HTTPException(status_code=404, detail="User not found.")
+    if user_id != int(user["id"]) and not _can_staff_access_branch(
+        db, int(user["id"]), target["branch"]
+    ):
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="You can only view your own volunteer hours.",
@@ -1068,9 +1449,10 @@ def upsert_parental_consent(
     staff: StaffUser,
     db: DbConnection,
 ) -> ParentalConsentPublic:
-    target = db.execute('SELECT 1 FROM "User" WHERE id = ?', (user_id,)).fetchone()
+    target = db.execute('SELECT id, branch FROM "User" WHERE id = ?', (user_id,)).fetchone()
     if target is None:
         raise HTTPException(status_code=404, detail="User not found.")
+    _require_staff_branch_access(db, int(staff["id"]), target["branch"])
 
     now = utcnow().isoformat()
     consent_at = now if payload.consentGiven else None
@@ -1134,7 +1516,12 @@ def get_parental_consent(
     user: CurrentUser,
     db: DbConnection,
 ) -> ParentalConsentPublic | None:
-    if user_id != int(user["id"]) and not _is_staff(db, int(user["id"])):
+    target = db.execute('SELECT id, branch FROM "User" WHERE id = ?', (user_id,)).fetchone()
+    if target is None:
+        raise HTTPException(status_code=404, detail="User not found.")
+    if user_id != int(user["id"]) and not _can_staff_access_branch(
+        db, int(user["id"]), target["branch"]
+    ):
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="You can only view your own parental consent record.",

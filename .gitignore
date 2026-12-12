@@ -9,6 +9,9 @@ wheels/
 # Virtual environments
 .venv
 
+# Local environment secrets
+.env
+
 # Local SQLite data
 *.db
 *.db-shm

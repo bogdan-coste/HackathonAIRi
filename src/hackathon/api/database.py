@@ -155,6 +155,21 @@ CREATE TABLE IF NOT EXISTS "PolicySetting" (
     updatedAt   TEXT NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS "VolunteerOnboardingToken" (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    token       TEXT NOT NULL UNIQUE,
+    branch      TEXT CHECK (
+                    branch IS NULL OR branch IN (
+                        'BUCURESTI', 'CLUJ_NAPOCA', 'TIMISOARA',
+                        'PITESTI', 'BUZAU'
+                    )
+                ),
+    createdBy   INTEGER REFERENCES "User"(id) ON DELETE SET NULL,
+    usedBy      INTEGER REFERENCES "User"(id) ON DELETE SET NULL,
+    usedAt      TEXT,
+    createdAt   TEXT NOT NULL
+);
+
 CREATE VIRTUAL TABLE IF NOT EXISTS "DocumentSearchIndex" USING fts5(
     documentId UNINDEXED,
     registryNumber,

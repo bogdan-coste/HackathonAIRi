@@ -1,4 +1,4 @@
-"""Responsive Streamlit frontend: auth, filled document generation/download, and admin layout upload."""
+"""Responsive ROSPIN Streamlit frontend: auth, filled documents, admin layouts, FTS5 search, and i18n (RO/EN)."""
 
 from __future__ import annotations
 
@@ -10,18 +10,22 @@ import httpx
 import streamlit as st
 from dotenv import load_dotenv
 
+from hackathon.i18n import DEFAULT_LANG, t
+
 load_dotenv()
 
 API_URL = os.getenv("API_URL", "http://localhost:8000").rstrip("/")
 REQUEST_TIMEOUT = 30.0
 
-DOC_TYPE_LABELS = {
-    "CONTRACT": "Contract de voluntariat",
-    "FISA_VOLUNTARIAT": "Anexa 1 – Fișa de voluntariat",
-    "FISA_PROTECTIE": "Anexa 2 – Fișa de protecție",
-    "CERTIFICAT": "Certificat (Adeverință) de voluntariat",
-    "RAPORT_ACTIVITATE": "Raport de activitate",
-}
+DOC_TYPES = (
+    "CONTRACT",
+    "FISA_VOLUNTARIAT",
+    "FISA_PROTECTIE",
+    "CERTIFICAT",
+    "RAPORT_ACTIVITATE",
+)
+CONTRACT_STATUSES = ("DRAFT", "GENERATED", "SIGNED", "ACTIVE", "ENDED")
+BRANCHES = ("BUCURESTI", "CLUJ_NAPOCA", "TIMISOARA", "PITESTI", "BUZAU")
 STAFF_ROLES = {"ADMIN", "RESPONSABIL_VOLUNTARI", "COORDONATOR_FILIALA"}
 
 st.set_page_config(
@@ -31,20 +35,20 @@ st.set_page_config(
     initial_sidebar_state="auto",
 )
 
-ROSPIN_BRAND_SVG = """
-<svg width="34" height="34" viewBox="0 0 40 40" fill="none" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
-  <circle cx="20" cy="20" r="18" stroke="rgba(248,250,252,0.22)" stroke-width="1.2"/>
-  <ellipse cx="20" cy="20" rx="16" ry="7" transform="rotate(-28 20 20)" stroke="#C8675E" stroke-width="2"/>
-  <circle cx="20" cy="20" r="4.5" fill="#F8FAFC"/>
-  <circle cx="31.5" cy="13.5" r="2.6" fill="#38BDF8"/>
-</svg>
-"""
+ROSPIN_BRAND_SVG = (
+    '<svg width="34" height="34" viewBox="0 0 40 40" fill="none" '
+    'xmlns="http://www.w3.org/2000/svg" aria-hidden="true">'
+    '<circle cx="20" cy="20" r="18" stroke="rgba(248,250,252,0.22)" stroke-width="1.2"/>'
+    '<ellipse cx="20" cy="20" rx="16" ry="7" transform="rotate(-28 20 20)" stroke="#C8675E" stroke-width="2"/>'
+    '<circle cx="20" cy="20" r="4.5" fill="#F8FAFC"/>'
+    '<circle cx="31.5" cy="13.5" r="2.6" fill="#38BDF8"/>'
+    "</svg>"
+)
 
 RESPONSIVE_CSS = """
 <style>
 @import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Space+Grotesk:wght@600;700&display=swap');
 
-/* Deep-space ROSPIN canvas with subtle orbital nebula glow */
 .stApp {
     background:
         radial-gradient(900px 480px at 85% -5%, rgba(56, 189, 248, 0.13), transparent 60%),
@@ -60,27 +64,33 @@ header[data-testid="stHeader"] {
     border-bottom: 1px solid rgba(148, 163, 184, 0.12);
 }
 
-/* Sidebar: deep midnight panel */
+/* Hide Streamlit Deploy button, developer menu, and footer */
+.stAppDeployButton,
+div[data-testid="stToolbarActions"],
+div[data-testid="stMainMenu"],
+#MainMenu,
+footer {
+    display: none !important;
+    visibility: hidden !important;
+}
+
 section[data-testid="stSidebar"] {
     background: linear-gradient(180deg, #0B1222 0%, #070B16 100%) !important;
     border-right: 1px solid rgba(148, 163, 184, 0.14) !important;
 }
 
-/* Container width & spacing */
 .block-container {
     max-width: 1120px;
     padding-top: 2.25rem;
     padding-bottom: 3rem;
 }
 
-/* Typography */
 h1, h2, h3, h4 {
     font-family: 'Space Grotesk', 'Inter', sans-serif !important;
     letter-spacing: -0.02em;
     color: #F8FAFC !important;
 }
 
-/* ROSPIN Hero Banner */
 .rospin-hero {
     display: flex;
     align-items: center;
@@ -95,11 +105,7 @@ h1, h2, h3, h4 {
     border: 1px solid rgba(148, 163, 184, 0.18);
     box-shadow: 0 12px 32px rgba(2, 6, 23, 0.45);
 }
-.rospin-hero-left {
-    display: flex;
-    align-items: center;
-    gap: 0.9rem;
-}
+.rospin-hero-left { display: flex; align-items: center; gap: 0.9rem; }
 .rospin-wordmark {
     font-family: 'Space Grotesk', sans-serif;
     font-size: 1.35rem;
@@ -115,11 +121,7 @@ h1, h2, h3, h4 {
     color: #94A3B8;
     margin-top: 0.15rem;
 }
-.rospin-pillars {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 0.4rem;
-}
+.rospin-pillars { display: flex; flex-wrap: wrap; gap: 0.4rem; }
 .rospin-pill {
     font-size: 0.72rem;
     font-weight: 600;
@@ -137,7 +139,6 @@ h1, h2, h3, h4 {
     color: #F8C4BD;
 }
 
-/* Sidebar brand block */
 .rospin-sidebar-brand {
     display: flex;
     align-items: center;
@@ -147,7 +148,6 @@ h1, h2, h3, h4 {
     border-bottom: 1px solid rgba(148, 163, 184, 0.14);
 }
 
-/* Glassmorphic bordered cards */
 div[data-testid="stVerticalBlockBorderWrapper"] {
     background: rgba(15, 23, 42, 0.62) !important;
     border: 1px solid rgba(148, 163, 184, 0.18) !important;
@@ -159,14 +159,12 @@ div[data-testid="stVerticalBlockBorderWrapper"]:hover {
     border-color: rgba(200, 103, 94, 0.42) !important;
 }
 
-/* Expander styling */
 details[data-testid="stExpander"] {
     background: rgba(15, 23, 42, 0.52) !important;
     border: 1px solid rgba(148, 163, 184, 0.18) !important;
     border-radius: 12px !important;
 }
 
-/* Buttons */
 button[kind="primary"] {
     background: linear-gradient(135deg, #C8675E 0%, #B2524A 100%) !important;
     border: 1px solid rgba(255, 255, 255, 0.14) !important;
@@ -191,7 +189,6 @@ div[data-testid="stDownloadButton"] button:hover {
     color: #FFFFFF !important;
 }
 
-/* Segmented navigation pills */
 div[data-testid="stSegmentedControl"] [role="radiogroup"],
 div[data-testid="stButtonGroup"] {
     flex-wrap: wrap !important;
@@ -204,7 +201,6 @@ div[data-testid="stButtonGroup"] button[aria-pressed="true"] {
     color: #FFFFFF !important;
 }
 
-/* Metric card */
 div[data-testid="stMetric"] {
     background: rgba(15, 23, 42, 0.65);
     border: 1px solid rgba(148, 163, 184, 0.18);
@@ -212,14 +208,12 @@ div[data-testid="stMetric"] {
     padding: 0.85rem 1rem;
 }
 
-/* Prevent long strings (emails, hashes, filenames) from causing horizontal scroll */
 div[data-testid="stMarkdownContainer"] p,
 div[data-testid="stMarkdownContainer"] code {
     overflow-wrap: anywhere;
     word-break: break-word;
 }
 
-/* Keyboard accessibility: clear focus ring */
 button:focus-visible,
 input:focus-visible,
 select:focus-visible,
@@ -228,7 +222,6 @@ textarea:focus-visible {
     outline-offset: 2px !important;
 }
 
-/* Highlighted search snippets */
 mark {
     background-color: rgba(250, 204, 21, 0.92);
     color: #060914;
@@ -237,7 +230,6 @@ mark {
     font-weight: 700;
 }
 
-/* Mobile responsiveness (down to 360px width) */
 @media (max-width: 640px) {
     .block-container {
         padding-left: 0.75rem !important;
@@ -249,13 +241,8 @@ mark {
         align-items: flex-start;
         padding: 1rem;
     }
-    h1 {
-        font-size: 1.45rem !important;
-        line-height: 1.25 !important;
-    }
-    h2, h3 {
-        font-size: 1.15rem !important;
-    }
+    h1 { font-size: 1.45rem !important; line-height: 1.25 !important; }
+    h2, h3 { font-size: 1.15rem !important; }
     div[data-testid="stHorizontalBlock"] {
         flex-direction: column !important;
         gap: 0.5rem !important;
@@ -276,15 +263,27 @@ mark {
 """
 
 
+def _lang() -> str:
+    return str(st.session_state.get("lang", DEFAULT_LANG))
+
+
+def _tr(key: str, **kwargs: Any) -> str:
+    return t(key, _lang(), **kwargs)
+
+
+def _doc_label(doc_type: str) -> str:
+    return _tr(f"doc_{doc_type}")
+
+
 @st.cache_resource
 def _http_client() -> httpx.Client:
-    """Reuse a single pooled HTTP client across reruns to avoid per-call TCP overhead."""
     return httpx.Client(base_url=API_URL, timeout=REQUEST_TIMEOUT)
 
 
 def _init_state() -> None:
     st.session_state.setdefault("token", None)
     st.session_state.setdefault("user", None)
+    st.session_state.setdefault("lang", DEFAULT_LANG)
 
 
 def _user_roles(user: dict[str, Any]) -> set[str]:
@@ -378,7 +377,6 @@ def _download_bytes_lazy(
     accept: str = "application/pdf",
     params: dict[str, str] | None = None,
 ) -> bytes:
-    """Fetched only when the user actually clicks a Download button."""
     resp = _api_request("GET", path, token=token, accept=accept, params=params)
     if resp.status_code != 200:
         raise RuntimeError(_format_api_error(resp))
@@ -406,6 +404,113 @@ def _logout() -> None:
     st.rerun()
 
 
+def _render_language_picker(key: str) -> None:
+    choice = st.segmented_control(
+        _tr("language"),
+        options=["RO", "EN"],
+        default=_lang().upper(),
+        key=key,
+        label_visibility="collapsed",
+    )
+    if choice and choice.lower() != _lang():
+        st.session_state.lang = choice.lower()
+        st.session_state.pop("nav_page", None)
+        st.session_state.pop("auth_mode", None)
+        st.rerun()
+
+
+def _render_hero_banner(subtitle: str, badge: str = "ROSPIN Platform") -> None:
+    st.html(
+        f"""
+        <div class="rospin-hero">
+            <div class="rospin-hero-left">
+                {ROSPIN_BRAND_SVG}
+                <div>
+                    <div class="rospin-wordmark">ROSPIN</div>
+                    <div class="rospin-tagline">{subtitle}</div>
+                </div>
+            </div>
+            <div class="rospin-pillars">
+                <span class="rospin-pill rospin-pill-accent">{badge}</span>
+                <span class="rospin-pill">Technology</span>
+                <span class="rospin-pill">Education</span>
+                <span class="rospin-pill">Community</span>
+            </div>
+        </div>
+        """
+    )
+
+
+# ---------------------------------------------------------------------------
+# Public unique onboarding link (?onboarding=<token>)
+# ---------------------------------------------------------------------------
+
+
+def _render_onboarding_page(token: str) -> None:
+    _render_hero_banner(_tr("onboarding_page_title"), badge="Fișa Voluntarului")
+    _render_language_picker("lang_onboard")
+
+    with st.container(border=True):
+        with st.form("onboarding_public_form"):
+            full_name = st.text_input(_tr("full_name"), placeholder="Ana Popescu", max_chars=120)
+            c1, c2 = st.columns(2)
+            cnp = c1.text_input(_tr("cnp"), placeholder="2990101123457", max_chars=13)
+            dob = c2.date_input(
+                _tr("dob"),
+                value=date(2005, 1, 1),
+                min_value=date(1900, 1, 1),
+                max_value=date.today(),
+                format="YYYY-MM-DD",
+            )
+            c1, c2 = st.columns(2)
+            id_series = c1.text_input(_tr("id_series"), placeholder="CJ", max_chars=2)
+            id_number = c2.text_input(_tr("id_number"), placeholder="123456", max_chars=9)
+            address = st.text_input(
+                _tr("address"),
+                placeholder="Str. Florilor 12, Cluj-Napoca, Cluj",
+                max_chars=250,
+            )
+            c1, c2 = st.columns(2)
+            email = c1.text_input(_tr("email"), placeholder="ana.popescu@example.com", max_chars=254)
+            phone = c2.text_input(_tr("phone"), placeholder="+40712345678", max_chars=24)
+            branch = st.selectbox(_tr("branch"), options=list(BRANCHES))
+
+            st.caption(_tr("parent_section"))
+            p1, p2 = st.columns(2)
+            parent_name = p1.text_input(_tr("parent_name"), max_chars=120)
+            parent_contact = p2.text_input(_tr("parent_contact"), max_chars=120)
+            parent_consent = st.checkbox(_tr("parent_consent_cb"), value=False)
+
+            submitted = st.form_submit_button(
+                _tr("onboarding_submit_btn"), type="primary", width="stretch"
+            )
+
+        if submitted:
+            payload = {
+                "full_name": full_name,
+                "cnp": cnp,
+                "id_document_series": id_series,
+                "id_document_number": id_number,
+                "address": address,
+                "date_of_birth": dob.isoformat(),
+                "branch": branch,
+                "email": email,
+                "phone": phone,
+                "parent_name": parent_name or None,
+                "parent_contact": parent_contact or None,
+                "parent_consent_given": parent_consent,
+            }
+            try:
+                resp = _api_request("POST", f"/documents/onboarding/{token}", payload=payload)
+            except httpx.HTTPError:
+                st.error(_backend_error())
+            else:
+                if resp.status_code == 201:
+                    st.success(_tr("onboarding_done"))
+                else:
+                    st.error(_format_api_error(resp))
+
+
 # ---------------------------------------------------------------------------
 # Auth screens (Demo Switcher, Login, Signup)
 # ---------------------------------------------------------------------------
@@ -419,7 +524,7 @@ def _render_demo_login() -> None:
         return
 
     if status_code == 404:
-        st.info("Demo login is disabled (`DEMO_MODE=false`).")
+        st.info(_tr("demo_disabled"))
         return
     if status_code != 200:
         st.error(str(body))
@@ -427,9 +532,7 @@ def _render_demo_login() -> None:
 
     users = body
     if not users:
-        st.warning(
-            "No demo users found yet. Run `uv run python -m hackathon.api.seed` first."
-        )
+        st.warning(_tr("demo_empty"))
         return
 
     options = {
@@ -437,8 +540,8 @@ def _render_demo_login() -> None:
         + (" [minor]" if u["is_minor"] else ""): u["username"]
         for u in users
     }
-    selected_label = st.selectbox("Intră ca... (demo account)", list(options.keys()))
-    if st.button("Log in as selected demo user", type="primary", width="stretch"):
+    selected_label = st.selectbox(_tr("demo_select"), list(options.keys()))
+    if st.button(_tr("demo_button"), type="primary", width="stretch"):
         try:
             login_resp = _api_request(
                 "POST",
@@ -457,9 +560,9 @@ def _render_demo_login() -> None:
 
 def _render_login_form() -> None:
     with st.form("login_form"):
-        identifier = st.text_input("Username or email", placeholder="ionpopescu")
-        password = st.text_input("Password", type="password")
-        submitted = st.form_submit_button("Log in", type="primary", width="stretch")
+        identifier = st.text_input(_tr("username_or_email"), placeholder="voluntar")
+        password = st.text_input(_tr("password"), type="password")
+        submitted = st.form_submit_button(_tr("login_button"), type="primary", width="stretch")
 
     if not submitted:
         return
@@ -485,82 +588,48 @@ def _render_login_form() -> None:
 
 
 def _render_signup_form() -> None:
-    st.caption(
-        "All fields are required. Your CNP must contain exactly 13 digits; "
-        "the checksum is not enforced."
-    )
+    st.caption(_tr("signup_caption"))
 
     with st.form("signup_form"):
-        full_name = st.text_input(
-            "Full name (Nume și prenume)",
-            placeholder="Ana Popescu",
-            max_chars=120,
-        )
+        full_name = st.text_input(_tr("full_name"), placeholder="Ana Popescu", max_chars=120)
 
         col1, col2 = st.columns(2)
-        cnp = col1.text_input(
-            "CNP",
-            placeholder="2990101123457",
-            max_chars=13,
-            help="13 digits. The format is checked; the checksum is not enforced.",
-        )
+        cnp = col1.text_input(_tr("cnp"), placeholder="2990101123457", max_chars=13)
         date_of_birth = col2.date_input(
-            "Date of birth",
-            value=date(2000, 1, 1),
+            _tr("dob"),
+            value=date(2005, 1, 1),
             min_value=date(1900, 1, 1),
             max_value=date.today(),
             format="YYYY-MM-DD",
         )
 
         col1, col2 = st.columns(2)
-        id_series = col1.text_input(
-            "ID series (Serie CI / pașaport)",
-            placeholder="CJ",
-            max_chars=2,
-        )
-        id_number = col2.text_input(
-            "ID number (Număr CI / pașaport)",
-            placeholder="123456",
-            max_chars=9,
-        )
+        id_series = col1.text_input(_tr("id_series"), placeholder="CJ", max_chars=2)
+        id_number = col2.text_input(_tr("id_number"), placeholder="123456", max_chars=9)
 
         address = st.text_input(
-            "Full residential address (Adresă de domiciliu)",
+            _tr("address"),
             placeholder="Str. Florilor 12, ap. 3, Cluj-Napoca, Cluj",
             max_chars=250,
         )
+        branch = st.selectbox(_tr("branch"), options=list(BRANCHES))
 
         col1, col2 = st.columns(2)
-        email = col1.text_input(
-            "Email",
-            placeholder="ana.popescu@example.com",
-            max_chars=254,
-        )
-        phone = col2.text_input(
-            "Phone",
-            placeholder="+40712345678",
-            max_chars=24,
-        )
+        email = col1.text_input(_tr("email"), placeholder="ana.popescu@example.com", max_chars=254)
+        phone = col2.text_input(_tr("phone"), placeholder="+40712345678", max_chars=24)
 
         col1, col2 = st.columns(2)
-        username = col1.text_input(
-            "Username",
-            placeholder="anapopescu",
-            max_chars=32,
-        )
-        password = col2.text_input(
-            "Password",
-            type="password",
-            help="At least 10 characters, including a letter and a digit.",
-            max_chars=128,
-        )
-        confirm_password = st.text_input(
-            "Confirm password",
-            type="password",
-            max_chars=128,
-        )
+        username = col1.text_input(_tr("username"), placeholder="anapopescu", max_chars=32)
+        password = col2.text_input(_tr("password"), type="password", max_chars=128)
+        confirm_password = st.text_input(_tr("confirm_password"), type="password", max_chars=128)
 
-        submitted = st.form_submit_button("Sign up", type="primary", width="stretch")
+        st.caption(_tr("parent_section"))
+        p1, p2 = st.columns(2)
+        parent_name = p1.text_input(_tr("parent_name"), max_chars=120)
+        parent_contact = p2.text_input(_tr("parent_contact"), max_chars=120)
+        parent_consent = st.checkbox(_tr("parent_consent_cb"), value=False)
+
+        submitted = st.form_submit_button(_tr("signup_button"), type="primary", width="stretch")
 
     if not submitted:
         return
@@ -575,10 +644,14 @@ def _render_signup_form() -> None:
         "id_document_number": id_number,
         "address": address,
         "date_of_birth": date_of_birth.isoformat(),
+        "branch": branch,
         "email": email,
         "phone": phone,
         "username": username,
         "password": password,
+        "parent_name": parent_name or None,
+        "parent_contact": parent_contact or None,
+        "parent_consent_given": parent_consent,
     }
 
     try:
@@ -607,45 +680,20 @@ def _render_signup_form() -> None:
     st.success("Account created. Log in with your new credentials.")
 
 
-def _render_hero_banner(subtitle: str, badge: str = "ROSPIN Platform") -> None:
-    st.html(
-        f"""
-        <div class="rospin-hero">
-            <div class="rospin-hero-left">
-                {ROSPIN_BRAND_SVG}
-                <div>
-                    <div class="rospin-wordmark">ROSPIN</div>
-                    <div class="rospin-tagline">{subtitle}</div>
-                </div>
-            </div>
-            <div class="rospin-pillars">
-                <span class="rospin-pill rospin-pill-accent">{badge}</span>
-                <span class="rospin-pill">Technology</span>
-                <span class="rospin-pill">Education</span>
-                <span class="rospin-pill">Community</span>
-            </div>
-        </div>
-        """
-    )
-
-
 def _render_auth() -> None:
-    _render_hero_banner(
-        "Romanian Space Initiative · Contracte de Voluntariat & Adeverințe",
-        badge="Portal Voluntari",
-    )
-    st.caption(
-        "București · Cluj-Napoca · Timișoara · Pitești · Buzău — "
-        "Autentifică-te, alege un cont demo sau creează un cont nou."
-    )
+    _render_hero_banner(_tr("hero_auth_subtitle"), badge=_tr("hero_auth_badge"))
+    top_l, top_r = st.columns([4, 1], vertical_alignment="center")
+    top_l.caption(_tr("auth_caption"))
+    with top_r:
+        _render_language_picker("lang_auth")
 
-    auth_options = ["Demo Login (Intră ca...)", "Log in", "Sign up"]
+    auth_options = [_tr("auth_demo"), _tr("auth_login"), _tr("auth_signup")]
     if st.session_state.get("auth_mode") not in auth_options:
         st.session_state.auth_mode = auth_options[0]
 
     mode = (
         st.segmented_control(
-            "Autentificare",
+            "Auth",
             options=auth_options,
             key="auth_mode",
             label_visibility="collapsed",
@@ -654,9 +702,9 @@ def _render_auth() -> None:
     )
 
     with st.container(border=True):
-        if mode == "Log in":
+        if mode == _tr("auth_login"):
             _render_login_form()
-        elif mode == "Sign up":
+        elif mode == _tr("auth_signup"):
             _render_signup_form()
         else:
             _render_demo_login()
@@ -670,17 +718,19 @@ def _render_auth() -> None:
 def _render_document_list(
     docs: list[dict[str, Any]],
     key_prefix: str,
+    *,
     search_query: str | None = None,
+    allow_status_edit: bool = False,
 ) -> None:
     if not docs:
-        st.info("Nu există documente generate încă.")
+        st.info(_tr("no_docs"))
         return
 
     token = st.session_state.token
     for doc in docs:
         with st.container(border=True):
             info_col, action_col = st.columns([3.0, 1.5], vertical_alignment="center")
-            label = DOC_TYPE_LABELS.get(doc["docType"], doc["docType"])
+            label = _doc_label(doc["docType"])
             info_col.markdown(
                 f"**{label}** · Nr. registru: `{doc['registryNumber']}`  \n"
                 f"Voluntar: **{doc['userName']}** · Șablon: `v{doc['templateVersion']}` · "
@@ -699,7 +749,7 @@ def _render_document_list(
             if search_query:
                 hl_url = f"/documents/{doc['id']}/highlight"
                 action_col.download_button(
-                    "Download Highlighted PDF",
+                    _tr("download_hl_pdf"),
                     icon=":material/ink_highlighter:",
                     data=lambda u=hl_url, t=token, q=search_query: _download_bytes_lazy(
                         u, t, params={"q": q}
@@ -711,7 +761,7 @@ def _render_document_list(
                     width="stretch",
                 )
             action_col.download_button(
-                "Download PDF",
+                _tr("download_pdf"),
                 icon=":material/download:",
                 data=lambda u=dl_url, t=token: _download_bytes_lazy(u, t),
                 file_name=f"{safe_reg}_{doc['docType'].lower()}.pdf",
@@ -721,9 +771,40 @@ def _render_document_list(
                 width="stretch",
             )
 
+            if allow_status_edit:
+                s_col1, s_col2 = st.columns([2.2, 1.0], vertical_alignment="bottom")
+                cur_idx = (
+                    CONTRACT_STATUSES.index(doc["status"])
+                    if doc["status"] in CONTRACT_STATUSES
+                    else 1
+                )
+                new_status = s_col1.selectbox(
+                    _tr("status_label"),
+                    options=list(CONTRACT_STATUSES),
+                    index=cur_idx,
+                    key=f"{key_prefix}_st_sel_{doc['id']}",
+                )
+                if s_col2.button(
+                    _tr("status_save"),
+                    key=f"{key_prefix}_st_btn_{doc['id']}",
+                    width="stretch",
+                ):
+                    st_resp = _api_request(
+                        "PATCH",
+                        f"/documents/{doc['id']}/status",
+                        token=token,
+                        payload={"status": new_status},
+                    )
+                    if st_resp.status_code == 200:
+                        _invalidate_data_cache()
+                        st.success(_tr("status_ok", status=new_status))
+                        st.rerun(scope="fragment")
+                    else:
+                        st.error(_format_api_error(st_resp))
+
             if search_query:
                 show_preview = st.toggle(
-                    "Previzualizează PDF cu evidențiere (highlights)",
+                    _tr("preview_highlights"),
                     key=f"{key_prefix}_prev_{doc['id']}",
                     value=False,
                 )
@@ -742,9 +823,7 @@ def _render_document_list(
                         if prev_resp.status_code == 200:
                             pg = prev_resp.headers.get("X-Highlighted-Page", "1")
                             cnt = prev_resp.headers.get("X-Highlight-Count", "0")
-                            st.caption(
-                                f"Pagina {pg} · {cnt} potriviri evidențiate pentru `{search_query}`"
-                            )
+                            st.caption(f"Pagina {pg} · {cnt} highlights (`{search_query}`)")
                             st.image(prev_resp.content, width="stretch")
                         else:
                             st.error(_format_api_error(prev_resp))
@@ -752,80 +831,8 @@ def _render_document_list(
 
 @st.fragment
 def _render_my_documents(user: dict[str, Any]) -> None:
-    st.subheader("Documentele mele completate automat")
-    st.caption(
-        "Aplicația completează automat documentele ROSPIN (Legea 78/2014) cu datele "
-        "tale din profil, numărul din registru și orele de voluntariat."
-    )
-
-    with st.expander("Generează un document nou cu datele mele", expanded=True):
-        doc_type = st.selectbox(
-            "Tip document",
-            options=list(DOC_TYPE_LABELS.keys()),
-            format_func=lambda k: DOC_TYPE_LABELS[k],
-            key="self_doc_type",
-        )
-
-        include_annexes = False
-        if doc_type == "CONTRACT":
-            include_annexes = st.checkbox(
-                "Include anexele obligatorii (generează 3 PDF-uri: Contract + Fișa de voluntariat + Fișa de protecție)",
-                value=True,
-                key="self_include_annexes_contract",
-            )
-        elif doc_type == "CERTIFICAT":
-            include_annexes = st.checkbox(
-                "Include anexa obligatorie (generează 2 PDF-uri: Certificat + Raport de activitate)",
-                value=True,
-                key="self_include_annexes_cert",
-            )
-
-        show_activity_fields = doc_type in {
-            "CONTRACT",
-            "FISA_VOLUNTARIAT",
-            "RAPORT_ACTIVITATE",
-        } or (doc_type == "CERTIFICAT" and include_annexes)
-
-        with st.form("self_generate_doc"):
-            activities = ""
-            competencies = ""
-            if show_activity_fields:
-                activities = st.text_input(
-                    "Activități principale (opțional)",
-                    placeholder="Organizare ateliere și evenimente educaționale spațiale ROSPIN",
-                )
-                competencies = st.text_input(
-                    "Competențe (opțional)",
-                    placeholder="Lucru în echipă, comunicare, educație STEM",
-                )
-            submitted = st.form_submit_button(
-                "Generează PDF completat", type="primary", width="stretch"
-            )
-
-        if submitted:
-            payload = {
-                "docType": doc_type,
-                "includeAnnexes": include_annexes,
-                "activitiesSummary": activities or None,
-                "competencies": competencies or None,
-            }
-            try:
-                resp = _api_request(
-                    "POST",
-                    "/documents/generate",
-                    token=st.session_state.token,
-                    payload=payload,
-                )
-            except httpx.HTTPError:
-                st.error(_backend_error())
-            else:
-                if resp.status_code == 201:
-                    created = resp.json()
-                    nums = ", ".join(d["registryNumber"] for d in created)
-                    _invalidate_data_cache()
-                    st.success(f"Document(e) generate cu succes! Nr. registru: {nums}")
-                else:
-                    st.error(_format_api_error(resp))
+    st.subheader(_tr("my_docs_title"))
+    st.caption(_tr("my_docs_caption"))
 
     try:
         hrs_status, hrs_body = _cached_get_json(
@@ -833,16 +840,22 @@ def _render_my_documents(user: dict[str, Any]) -> None:
             st.session_state.token,
         )
         if hrs_status == 200:
-            st.metric("Ore de voluntariat înregistrate", f"{hrs_body['totalHours']} ore")
+            st.metric(_tr("my_hours_metric"), f"{hrs_body['totalHours']} h")
     except httpx.HTTPError:
         pass
 
     st.divider()
+    is_staff = bool(_user_roles(user) & STAFF_ROLES)
+    filter_params = (
+        (("created_by", str(user["id"])),)
+        if is_staff
+        else (("user_id", str(user["id"])),)
+    )
     try:
         status_code, body = _cached_get_json(
             "/documents",
             st.session_state.token,
-            params_items=(("user_id", str(user["id"])),),
+            params_items=filter_params,
         )
     except httpx.HTTPError:
         st.error(_backend_error())
@@ -851,15 +864,98 @@ def _render_my_documents(user: dict[str, Any]) -> None:
     if status_code == 401:
         _logout()
     if status_code == 200:
-        _render_document_list(body, key_prefix="my")
+        sorted_docs = sorted(
+            body,
+            key=lambda d: (d.get("createdAt", ""), d.get("id", 0)),
+            reverse=True,
+        )
+        _render_document_list(sorted_docs, key_prefix="my")
     else:
         st.error(str(body))
 
 
 @st.fragment
 def _render_staff_panel() -> None:
-    st.subheader("Management Voluntari, Ore & Registru")
+    st.subheader(_tr("staff_title"))
     token = st.session_state.token
+
+    # Add new volunteer ("Fișa voluntarului") or generate unique onboarding link
+    with st.expander(_tr("add_volunteer_expander"), expanded=False):
+        with st.form("staff_add_volunteer_form"):
+            v_name = st.text_input(_tr("full_name"), placeholder="Ana Popescu", max_chars=120)
+            c1, c2 = st.columns(2)
+            v_cnp = c1.text_input(_tr("cnp"), placeholder="2990101123457", max_chars=13)
+            v_dob = c2.date_input(
+                _tr("dob"),
+                value=date(2002, 5, 10),
+                min_value=date(1900, 1, 1),
+                max_value=date.today(),
+                format="YYYY-MM-DD",
+            )
+            c1, c2 = st.columns(2)
+            v_series = c1.text_input(_tr("id_series"), placeholder="CJ", max_chars=2)
+            v_number = c2.text_input(_tr("id_number"), placeholder="123456", max_chars=9)
+            v_address = st.text_input(
+                _tr("address"),
+                placeholder="Str. Universității 10, Cluj-Napoca, Cluj",
+                max_chars=250,
+            )
+            c1, c2, c3 = st.columns(3)
+            v_email = c1.text_input(_tr("email"), placeholder="ana.popescu@example.com", max_chars=254)
+            v_phone = c2.text_input(_tr("phone"), placeholder="+40723000111", max_chars=24)
+            v_branch = c3.selectbox(_tr("branch"), options=list(BRANCHES), index=1)
+
+            st.caption(_tr("parent_section"))
+            p1, p2 = st.columns(2)
+            vp_name = p1.text_input(_tr("parent_name"), max_chars=120, key="st_vp_name")
+            vp_contact = p2.text_input(_tr("parent_contact"), max_chars=120, key="st_vp_contact")
+            vp_consent = st.checkbox(_tr("parent_consent_cb"), value=False, key="st_vp_consent")
+
+            add_v_btn = st.form_submit_button(
+                _tr("add_volunteer_btn"), type="primary", width="stretch"
+            )
+
+        if add_v_btn:
+            resp = _api_request(
+                "POST",
+                "/documents/volunteers",
+                token=token,
+                payload={
+                    "full_name": v_name,
+                    "cnp": v_cnp,
+                    "id_document_series": v_series,
+                    "id_document_number": v_number,
+                    "address": v_address,
+                    "date_of_birth": v_dob.isoformat(),
+                    "branch": v_branch,
+                    "email": v_email,
+                    "phone": v_phone,
+                    "parent_name": vp_name or None,
+                    "parent_contact": vp_contact or None,
+                    "parent_consent_given": vp_consent,
+                },
+            )
+            if resp.status_code == 201:
+                _invalidate_data_cache()
+                st.success(_tr("add_volunteer_ok", name=resp.json()["name"]))
+            else:
+                st.error(_format_api_error(resp))
+
+        st.divider()
+        lc1, lc2 = st.columns([2, 1.5], vertical_alignment="bottom")
+        link_branch = lc1.selectbox(_tr("branch"), options=list(BRANCHES), index=1, key="link_br")
+        if lc2.button(_tr("onboarding_link_btn"), width="stretch"):
+            l_resp = _api_request(
+                "POST",
+                "/documents/onboarding-links",
+                token=token,
+                payload={"branch": link_branch},
+            )
+            if l_resp.status_code == 201:
+                tok = l_resp.json()["token"]
+                st.info(_tr("onboarding_link_created", url=f"http://localhost:8501/?onboarding={tok}"))
+            else:
+                st.error(_format_api_error(l_resp))
 
     try:
         vol_status, volunteers = _cached_get_json("/documents/volunteers", token)
@@ -881,30 +977,30 @@ def _render_staff_panel() -> None:
         + (" [MINOR]" if v["is_minor"] else ""): v
         for v in volunteers
     }
-    selected_label = st.selectbox("Selectează voluntarul", list(vol_map.keys()))
+    selected_label = st.selectbox(_tr("select_volunteer"), list(vol_map.keys()))
     target = vol_map[selected_label]
     target_id = target["id"]
 
     col_gen, col_hours = st.columns(2)
 
     with col_gen:
-        st.markdown("#### 1. Generează documente pentru voluntar")
+        st.markdown(f"#### {_tr('gen_section')}")
         doc_type = st.selectbox(
-            "Tip document",
-            options=list(DOC_TYPE_LABELS.keys()),
-            format_func=lambda k: DOC_TYPE_LABELS[k],
+            _tr("doc_type"),
+            options=list(DOC_TYPES),
+            format_func=_doc_label,
             key="staff_doc_type",
         )
         include_annexes = False
         if doc_type == "CONTRACT":
             include_annexes = st.checkbox(
-                "Include anexele obligatorii (Contract + Fișa de voluntariat + Fișa de protecție)",
+                _tr("inc_annex_contract"),
                 value=True,
                 key="staff_include_annexes_contract",
             )
         elif doc_type == "CERTIFICAT":
             include_annexes = st.checkbox(
-                "Include anexa obligatorie (Certificat + Raport de activitate)",
+                _tr("inc_annex_cert"),
                 value=True,
                 key="staff_include_annexes_cert",
             )
@@ -917,16 +1013,23 @@ def _render_staff_panel() -> None:
 
         with st.form("staff_generate_form"):
             coordinator = st.text_input(
-                "Coordonator",
+                _tr("coordinator"),
                 value=st.session_state.user["name"],
             )
             activities = ""
+            competencies = ""
             if show_staff_activity:
                 activities = st.text_input(
-                    "Activități (opțional)",
+                    _tr("activities_opt"),
                     placeholder="Activități educaționale și organizare evenimente",
                 )
-            gen_btn = st.form_submit_button("Generează PDF", type="primary", width="stretch")
+                competencies = st.text_input(
+                    _tr("competencies_opt"),
+                    placeholder="Comunicare, lucru în echipă, STEM",
+                )
+            gen_btn = st.form_submit_button(
+                _tr("generate_pdf_btn"), type="primary", width="stretch"
+            )
 
         if gen_btn:
             resp = _api_request(
@@ -939,25 +1042,24 @@ def _render_staff_panel() -> None:
                     "includeAnnexes": include_annexes,
                     "coordinatorName": coordinator or None,
                     "activitiesSummary": activities or None,
+                    "competencies": competencies or None,
                 },
             )
             if resp.status_code == 201:
                 nums = ", ".join(d["registryNumber"] for d in resp.json())
                 _invalidate_data_cache()
-                st.success(f"Generat cu succes ({nums}).")
+                st.success(_tr("generated_ok", nums=nums))
             else:
                 st.error(_format_api_error(resp))
 
         if target["is_minor"]:
-            st.markdown("#### Acord părinte (voluntar minor)")
+            st.markdown(f"#### {_tr('parent_section')}")
             with st.form("parent_consent_form"):
-                p_name = st.text_input("Nume părinte / tutore", placeholder="Maria Popescu")
-                p_cnp = st.text_input("CNP părinte (opțional, date test)", max_chars=13)
-                p_contact = st.text_input("Contact părinte", placeholder="+40722000000")
-                p_given = st.checkbox("Acordul părintelui a fost primit", value=True)
-                p_submit = st.form_submit_button(
-                    "Salvează acordul părintelui", width="stretch"
-                )
+                p_name = st.text_input(_tr("parent_name"), placeholder="Maria Popescu")
+                p_cnp = st.text_input(_tr("parent_cnp"), max_chars=13)
+                p_contact = st.text_input(_tr("parent_contact"), placeholder="+40722000000")
+                p_given = st.checkbox(_tr("parent_consent_cb"), value=True)
+                p_submit = st.form_submit_button(_tr("save_consent_btn"), width="stretch")
 
             if p_submit:
                 c_resp = _api_request(
@@ -973,19 +1075,19 @@ def _render_staff_panel() -> None:
                 )
                 if c_resp.status_code == 200:
                     _invalidate_data_cache()
-                    st.success("Acordul părintelui a fost salvat.")
+                    st.success(_tr("consent_ok"))
                 else:
                     st.error(_format_api_error(c_resp))
 
     with col_hours:
-        st.markdown("#### 2. Înregistrează ore de voluntariat")
+        st.markdown(f"#### {_tr('hours_section')}")
         with st.form("log_hours_form"):
-            act_date = st.date_input("Data activității", value=date.today())
-            hours_val = st.number_input("Număr ore", min_value=0.5, max_value=200.0, value=2.0, step=0.5)
-            desc = st.text_input("Descriere activitate", placeholder="Atelier rachetomodelism Cluj")
-            resp_txt = st.text_input("Responsabilități", placeholder="Coordonare participanți")
-            comp_txt = st.text_input("Competențe dobândite", placeholder="Public speaking, organizare")
-            h_submit = st.form_submit_button("Adaugă ore", width="stretch")
+            act_date = st.date_input(_tr("activity_date"), value=date.today())
+            hours_val = st.number_input(_tr("hours_count"), min_value=0.5, max_value=200.0, value=2.0, step=0.5)
+            desc = st.text_input(_tr("activity_desc"), placeholder="Atelier rachetomodelism Cluj")
+            resp_txt = st.text_input(_tr("responsibilities"), placeholder="Coordonare participanți")
+            comp_txt = st.text_input(_tr("competencies_acq"), placeholder="Public speaking, organizare")
+            h_submit = st.form_submit_button(_tr("add_hours_btn"), width="stretch")
 
         if h_submit:
             h_resp = _api_request(
@@ -1002,15 +1104,15 @@ def _render_staff_panel() -> None:
             )
             if h_resp.status_code == 201:
                 _invalidate_data_cache()
-                st.success(f"Au fost adăugate {hours_val} ore pentru {target['name']}.")
+                st.success(_tr("hours_ok", hours=hours_val, name=target["name"]))
             else:
                 st.error(_format_api_error(h_resp))
 
     st.divider()
     header_col, export_col = st.columns([3, 1.3], vertical_alignment="center")
-    header_col.markdown("#### Căutare în PDF-uri & Registru documente")
+    header_col.markdown(f"#### {_tr('search_and_registry')}")
     export_col.download_button(
-        "Export Registru CSV",
+        _tr("export_csv"),
         icon=":material/table_view:",
         data=lambda t=token: _download_bytes_lazy(
             "/documents/registry/export.csv", t, accept="text/csv"
@@ -1022,12 +1124,9 @@ def _render_staff_panel() -> None:
     )
 
     search_query = st.text_input(
-        "Caută după cuvinte cheie în conținutul PDF-urilor",
-        placeholder='ex: educatie spatiala, 2026/001, "10 ore", volunt*',
-        help=(
-            "Căutare full-text fără sensibilitate la diacritice (SQLite FTS5). "
-            'Suportă fraze exacte ("Ana Popescu"), prefixe (volunt*) și operatori (AND, OR).'
-        ),
+        _tr("search_label"),
+        placeholder=_tr("search_placeholder"),
+        help=_tr("search_help"),
         key="staff_pdf_search",
     ).strip()
 
@@ -1038,14 +1137,17 @@ def _render_staff_panel() -> None:
             params_items=(("q", search_query),),
         )
         if search_status == 200:
-            st.caption(f"{len(search_body)} rezultat(e) găsite pentru `{search_query}`.")
+            st.caption(_tr("search_count", count=len(search_body), q=search_query))
             _render_document_list(
-                search_body, key_prefix="search", search_query=search_query
+                search_body,
+                key_prefix="search",
+                search_query=search_query,
+                allow_status_edit=True,
             )
         elif search_status == 404:
             st.error(
-                "Endpoint-ul `/documents/search` nu a fost găsit pe backend. "
-                "Repornește serverul FastAPI (`uv run uvicorn hackathon.api.main:app --reload --port 8000`)."
+                "Endpoint `/documents/search` not found. Restart FastAPI "
+                "(`uv run uvicorn hackathon.api.main:app --reload --port 8000`)."
             )
         else:
             detail = (
@@ -1057,50 +1159,36 @@ def _render_staff_panel() -> None:
     else:
         docs_status, docs_body = _cached_get_json("/documents", token)
         if docs_status == 200:
-            _render_document_list(docs_body, key_prefix="staff")
+            _render_document_list(docs_body, key_prefix="staff", allow_status_edit=True)
 
 
 @st.fragment
 def _render_admin_layouts() -> None:
-    st.subheader("Administrare Layout Documente (Șabloane PDF)")
-    st.caption(
-        "Inițial platforma generează automat cele 5 șabloane ROSPIN (Legea 78/2014). "
-        "Ca ADMIN poți încărca un PDF nou pentru a înlocui layout-ul oricărui document."
-    )
+    st.subheader(_tr("admin_title"))
+    st.caption(_tr("admin_caption"))
     token = st.session_state.token
 
     with st.container(border=True):
-        st.markdown("#### Încarcă un PDF nou pentru a înlocui un layout existent")
+        st.markdown(f"#### {_tr('upload_header')}")
         with st.form("upload_template_form"):
             doc_type = st.selectbox(
-                "Documentul pe care îl înlocuiești",
-                options=list(DOC_TYPE_LABELS.keys()),
-                format_func=lambda k: DOC_TYPE_LABELS[k],
+                _tr("upload_doc_type"),
+                options=list(DOC_TYPES),
+                format_func=_doc_label,
             )
-            title = st.text_input(
-                "Titlu șablon (opțional – păstrează titlul implicit dacă e gol)",
-            )
-            description = st.text_input("Descriere / note versiune (opțional)")
-            uploaded_pdf = st.file_uploader(
-                "Selectează noul fișier PDF",
-                type=["pdf"],
-            )
+            title = st.text_input(_tr("upload_title_opt"))
+            description = st.text_input(_tr("upload_desc_opt"))
+            uploaded_pdf = st.file_uploader(_tr("upload_file"), type=["pdf"])
             upload_btn = st.form_submit_button(
-                "Încarcă și activează noul layout PDF",
-                type="primary",
-                width="stretch",
+                _tr("upload_btn"), type="primary", width="stretch"
             )
 
         if upload_btn:
             if uploaded_pdf is None:
-                st.error("Selectează un fișier PDF mai întâi.")
+                st.error("Select a PDF file first.")
             else:
                 files = {
-                    "file": (
-                        uploaded_pdf.name,
-                        uploaded_pdf.getvalue(),
-                        "application/pdf",
-                    )
+                    "file": (uploaded_pdf.name, uploaded_pdf.getvalue(), "application/pdf")
                 }
                 form_data = {}
                 if title.strip():
@@ -1118,44 +1206,67 @@ def _render_admin_layouts() -> None:
                 if resp.status_code == 201:
                     tpl = resp.json()
                     _invalidate_data_cache()
-                    st.success(
-                        f"Layout-ul pentru {DOC_TYPE_LABELS[doc_type]} a fost înlocuit! "
-                        f"Versiune activă: v{tpl['version']}."
-                    )
+                    st.success(_tr("upload_ok", version=tpl["version"]))
                 else:
                     st.error(_format_api_error(resp))
 
     st.divider()
-    show_history = st.checkbox("Arată toate versiunile anterioare (istoric)", value=False)
+    show_history = st.checkbox(_tr("show_history"), value=False)
     tpl_status, tpls = _cached_get_json(
         "/documents/templates",
         token,
         params_items=(("include_history", str(show_history).lower()),),
     )
-    if tpl_status != 200:
+    if tpl_status == 200:
+        for tpl in tpls:
+            with st.container(border=True):
+                info_col, action_col = st.columns([3.2, 1.3], vertical_alignment="center")
+                badge = "PDF Personalizat (Admin)" if tpl["isCustomUpload"] else "PDF Inițial ROSPIN"
+                status_txt = "Activ" if tpl["isActive"] else "Arhivat"
+                info_col.markdown(
+                    f"**{tpl['title']}** (`{tpl['docType']}`) · **v{tpl['version']}** · `{status_txt}` · `{badge}`  \n"
+                    f"{tpl['description']}"
+                )
+                dl_url = tpl["downloadUrl"]
+                action_col.download_button(
+                    _tr("preview_tpl"),
+                    icon=":material/visibility:",
+                    data=lambda u=dl_url, t=token: _download_bytes_lazy(u, t),
+                    file_name=f"template_{tpl['docType'].lower()}_v{tpl['version']}.pdf",
+                    mime="application/pdf",
+                    key=f"tpl_dl_{tpl['id']}",
+                    on_click="ignore",
+                    width="stretch",
+                )
+    else:
         st.error(str(tpls))
-        return
 
-    for tpl in tpls:
-        with st.container(border=True):
-            info_col, action_col = st.columns([3.2, 1.3], vertical_alignment="center")
-            badge = "PDF Personalizat (Admin)" if tpl["isCustomUpload"] else "PDF Inițial ROSPIN"
-            status_txt = "Activ" if tpl["isActive"] else "Arhivat"
-            info_col.markdown(
-                f"**{tpl['title']}** (`{tpl['docType']}`) · **v{tpl['version']}** · `{status_txt}` · `{badge}`  \n"
-                f"{tpl['description']}"
-            )
-            dl_url = tpl["downloadUrl"]
-            action_col.download_button(
-                "Preview / Download PDF",
-                icon=":material/visibility:",
-                data=lambda u=dl_url, t=token: _download_bytes_lazy(u, t),
-                file_name=f"template_{tpl['docType'].lower()}_v{tpl['version']}.pdf",
-                mime="application/pdf",
-                key=f"tpl_dl_{tpl['id']}",
-                on_click="ignore",
-                width="stretch",
-            )
+    st.divider()
+    st.markdown(f"#### {_tr('policies_header')}")
+    pol_status, policies = _cached_get_json("/documents/settings", token)
+    if pol_status == 200:
+        for pol in policies:
+            with st.container(border=True):
+                pc1, pc2, pc3 = st.columns([2.2, 1.2, 1.1], vertical_alignment="bottom")
+                pc1.markdown(f"**`{pol['key']}`**")
+                new_val = pc2.text_input(
+                    pol["key"],
+                    value=pol["value"],
+                    key=f"pol_val_{pol['key']}",
+                    label_visibility="collapsed",
+                )
+                if pc3.button(_tr("policy_save_btn"), key=f"pol_btn_{pol['key']}", width="stretch"):
+                    p_resp = _api_request(
+                        "PATCH",
+                        f"/documents/settings/{pol['key']}",
+                        token=token,
+                        payload={"value": new_val},
+                    )
+                    if p_resp.status_code == 200:
+                        _invalidate_data_cache()
+                        st.success(_tr("policy_ok", key=pol["key"], value=new_val))
+                    else:
+                        st.error(_format_api_error(p_resp))
 
 
 def _render_sidebar(user: dict[str, Any]) -> None:
@@ -1171,22 +1282,23 @@ def _render_sidebar(user: dict[str, Any]) -> None:
             </div>
             """
         )
+        _render_language_picker("lang_sidebar")
         st.write(f"**{user['name']}**")
         st.caption(f"@{user['username']}")
         roles = ", ".join(r["role"] for r in user.get("roles", [])) or "—"
-        st.caption(f"Roles: {roles}")
-        if st.button("Log out", type="secondary", width="stretch"):
+        st.caption(f"{_tr('roles')}: {roles}")
+        if st.button(_tr("logout"), type="secondary", width="stretch"):
             _logout()
 
         st.divider()
-        with st.expander("Profile details"):
-            st.write(f"**Email:** {user['email']}")
-            st.write(f"**Phone:** {user['phone']}")
+        with st.expander(_tr("profile_details")):
+            st.write(f"**{_tr('email')}:** {user['email']}")
+            st.write(f"**{_tr('phone')}:** {user['phone']}")
             st.write(f"**CNP:** {user['cnp']}")
             st.write(f"**CI:** {user['id_document_series']} {user['id_document_number']}")
-            st.write(f"**Address:** {user['address']}")
-            st.write(f"**Birth date:** {user['birthDate'] or '—'}")
-            st.write(f"**Branch:** {user['branch'] or '—'}")
+            st.write(f"**{_tr('address')}:** {user['address']}")
+            st.write(f"**{_tr('dob')}:** {user['birthDate'] or '—'}")
+            st.write(f"**{_tr('branch')}:** {user['branch'] or '—'}")
 
 
 def _render_landing() -> None:
@@ -1200,15 +1312,19 @@ def _render_landing() -> None:
     first_name = user["name"].split()[0]
     branch_label = user.get("branch") or "ROSPIN"
     _render_hero_banner(
-        f"Bun venit, {first_name} · Contracte de voluntariat & adeverințe",
+        _tr("hero_welcome", name=first_name),
         badge=str(branch_label).replace("_", " "),
     )
 
-    pages = [":material/description: Documentele mele"]
+    my_docs_lbl = _tr("nav_my_docs")
+    staff_lbl = _tr("nav_staff")
+    admin_lbl = _tr("nav_admin")
+
+    pages = [my_docs_lbl]
     if is_staff:
-        pages.append(":material/group: Voluntari & Registru")
+        pages.append(staff_lbl)
     if is_admin:
-        pages.append(":material/tune: Admin: Layout PDF")
+        pages.append(admin_lbl)
 
     if len(pages) == 1:
         _render_my_documents(user)
@@ -1227,18 +1343,21 @@ def _render_landing() -> None:
         or pages[0]
     )
 
-    if active == ":material/description: Documentele mele":
+    if active == my_docs_lbl:
         _render_my_documents(user)
-    elif active == ":material/group: Voluntari & Registru" and is_staff:
+    elif active == staff_lbl and is_staff:
         _render_staff_panel()
-    elif active == ":material/tune: Admin: Layout PDF" and is_admin:
+    elif active == admin_lbl and is_admin:
         _render_admin_layouts()
 
 
 st.markdown(RESPONSIVE_CSS, unsafe_allow_html=True)
 _init_state()
 
-if st.session_state.token and st.session_state.user:
+onboarding_token = st.query_params.get("onboarding")
+if onboarding_token:
+    _render_onboarding_page(str(onboarding_token))
+elif st.session_state.token and st.session_state.user:
     _render_landing()
 else:
     _render_auth()

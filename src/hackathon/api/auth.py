@@ -38,7 +38,23 @@ def _unauthorized(message: str = "Not authenticated.") -> HTTPException:
     )
 
 
-def user_from_row(db: sqlite3.Connection, row: sqlite3.Row) -> UserPublic:
+def user_from_row(
+    db: sqlite3.Connection,
+    row: sqlite3.Row,
+    *,
+    mask_pii: bool = False,
+) -> UserPublic:
+    cnp = validation.mask_cnp(row["cnp"]) if mask_pii else row["cnp"]
+    if mask_pii:
+        id_series, id_number = validation.mask_id_document(
+            row["id_document_series"], row["id_document_number"]
+        )
+        address = validation.mask_address(row["address"])
+    else:
+        id_series = row["id_document_series"]
+        id_number = row["id_document_number"]
+        address = row["address"]
+
     return UserPublic(
         id=row["id"],
         email=row["email"],
@@ -54,10 +70,10 @@ def user_from_row(db: sqlite3.Connection, row: sqlite3.Row) -> UserPublic:
         createdAt=datetime.fromisoformat(row["createdAt"]),
         username=row["username"],
         phone=row["phone"],
-        cnp=row["cnp"],
-        id_document_series=row["id_document_series"],
-        id_document_number=row["id_document_number"],
-        address=row["address"],
+        cnp=cnp,
+        id_document_series=id_series,
+        id_document_number=id_number,
+        address=address,
         is_minor=bool(row["is_minor"]),
     )
 
@@ -157,6 +173,16 @@ def get_current_user_id(
 CurrentUserId = Annotated[int, Depends(get_current_user_id)]
 
 
+def _policy_int_auth(db: sqlite3.Connection, key: str, default: int) -> int:
+    row = db.execute('SELECT value FROM "PolicySetting" WHERE key = ?', (key,)).fetchone()
+    if row is None:
+        return default
+    try:
+        return int(row["value"])
+    except ValueError:
+        return default
+
+
 @router.post(
     "/signup",
     response_model=UserPublic,
@@ -167,6 +193,25 @@ def signup(
     payload: SignupRequest,
     db: DbConnection,
 ) -> UserPublic:
+    age = validation.age_on(payload.date_of_birth)
+    min_age = _policy_int_auth(db, "min_volunteer_age", 14)
+    gdpr_under = _policy_int_auth(db, "gdpr_account_consent_under_age", 16)
+    if age < min_age:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"Vârsta minimă pentru înscriere este de {min_age} ani.",
+        )
+    if age < gdpr_under and (
+        not payload.parent_consent_given or not (payload.parent_name or "").strip()
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=(
+                f"Conform GDPR art. 8, utilizatorii sub {gdpr_under} ani au nevoie "
+                "de numele și acordul unui părinte pentru crearea contului."
+            ),
+        )
+
     unique_checks = (
         ("username", 'SELECT 1 FROM "User" WHERE username = ?', payload.username),
         ("email", 'SELECT 1 FROM "User" WHERE email = ?', payload.email),
@@ -228,6 +273,25 @@ def signup(
             'INSERT OR IGNORE INTO "UserRole" (userId, role, branch) VALUES (?, ?, ?)',
             (user_id, Role.VOLUNTAR.value, ""),
         )
+        if (payload.parent_name or "").strip():
+            db.execute(
+                """
+                INSERT INTO "ParentalConsent" (
+                    userId, parentName, parentCnp, parentContact,
+                    consentGiven, consentAt, recordedBy
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    user_id,
+                    (payload.parent_name or "").strip(),
+                    (payload.parent_cnp or "").strip(),
+                    (payload.parent_contact or "").strip(),
+                    int(payload.parent_consent_given),
+                    created_at.isoformat() if payload.parent_consent_given else None,
+                    user_id,
+                ),
+            )
         log_audit(
             db,
             actor_id=user_id,

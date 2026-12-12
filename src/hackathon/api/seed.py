@@ -140,7 +140,7 @@ def _accounts() -> list[SeedAccount]:
             "minor17@example.com",
             "Minor Seventeen",
             "minor17",
-            Role.PARTICIPANT,
+            Role.VOLUNTAR,
             _years_ago(17),
             Branch.CLUJ_NAPOCA,
             Branch.CLUJ_NAPOCA.value,
