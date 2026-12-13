@@ -1,0 +1,327 @@
+@import 'tailwindcss';
+
+/* ------------------------------------------------------------------ *
+ * ROSPIN aerospace mission-control system.
+ * Deep orbital obsidian ground, frosted telemetry glass, orbital cyan
+ * for live data and solar-gold for the things that need a decision.
+ * ------------------------------------------------------------------ */
+@theme {
+  --color-void: #0b0b0e;
+  --color-void-2: #101015;
+  --color-void-3: #16161d;
+
+  --color-ink: #e9edf2;
+  --color-ink-2: #949cab;
+  --color-ink-3: #5e6675;
+
+  --color-orb: #00b4f0;
+  --color-orb-deep: #046b8c;
+  --color-solar: #ffd23f;
+  --color-solar-deep: #a8801a;
+  --color-coral: #f2542d;
+  --color-coral-deep: #9c2f16;
+
+  --color-ok: #4ade80;
+  --color-warn: #ffd23f;
+  --color-bad: #f2542d;
+
+  --font-display: 'Chakra Petch', ui-sans-serif, system-ui, 'Segoe UI', sans-serif;
+  --font-mono: 'JetBrains Mono', ui-monospace, 'Cascadia Mono', Consolas, monospace;
+
+  --radius-card: 14px;
+  --radius-panel: 18px;
+}
+
+@layer base {
+  * {
+    border-color: rgb(255 255 255 / 0.08);
+  }
+
+  html {
+    color-scheme: dark;
+    /* No CSS smooth scrolling: Lenis owns the scroll position. */
+  }
+
+  body {
+    margin: 0;
+    background-color: var(--color-void);
+    background-image:
+      radial-gradient(
+        1200px 720px at 84% -10%,
+        rgb(0 180 240 / 0.13),
+        transparent 62%
+      ),
+      radial-gradient(
+        980px 620px at 6% 106%,
+        rgb(242 84 45 / 0.09),
+        transparent 62%
+      ),
+      radial-gradient(
+        700px 500px at 30% 60%,
+        rgb(255 210 63 / 0.04),
+        transparent 70%
+      );
+    background-attachment: fixed;
+    color: var(--color-ink);
+    font-family: var(--font-display);
+    font-synthesis-weight: none;
+    -webkit-font-smoothing: antialiased;
+    text-rendering: optimizeLegibility;
+    overflow-x: hidden;
+  }
+
+  ::selection {
+    background: color-mix(in oklab, var(--color-orb) 32%, transparent);
+    color: #fff;
+  }
+
+  :focus-visible {
+    outline: 2px solid var(--color-orb);
+    outline-offset: 2px;
+    border-radius: 4px;
+  }
+
+  h1,
+  h2,
+  h3,
+  h4 {
+    font-family: var(--font-display);
+    font-weight: 600;
+    letter-spacing: -0.01em;
+    text-wrap: balance;
+  }
+
+  p {
+    text-wrap: pretty;
+  }
+
+  /* Thin instrument scrollbars. */
+  * {
+    scrollbar-width: thin;
+    scrollbar-color: rgb(255 255 255 / 0.16) transparent;
+  }
+  *::-webkit-scrollbar {
+    width: 8px;
+    height: 8px;
+  }
+  *::-webkit-scrollbar-thumb {
+    background: rgb(255 255 255 / 0.14);
+    border-radius: 999px;
+  }
+  *::-webkit-scrollbar-thumb:hover {
+    background: rgb(255 255 255 / 0.24);
+  }
+  *::-webkit-scrollbar-track {
+    background: transparent;
+  }
+}
+
+/* ---------------------------------------------------------------- *
+ * Frosted telemetry glass — the one surface of the whole product.
+ * ---------------------------------------------------------------- */
+@utility glass {
+  background: rgb(255 255 255 / 0.03);
+  border: 1px solid rgb(255 255 255 / 0.08);
+  backdrop-filter: blur(18px) saturate(120%);
+  -webkit-backdrop-filter: blur(18px) saturate(120%);
+}
+
+@utility glass-solid {
+  background:
+    linear-gradient(180deg, rgb(255 255 255 / 0.045), rgb(255 255 255 / 0.015)),
+    rgb(8 10 17 / 0.86);
+  border: 1px solid rgb(255 255 255 / 0.08);
+  backdrop-filter: blur(22px) saturate(130%);
+  -webkit-backdrop-filter: blur(22px) saturate(130%);
+}
+
+/* Mono readout for anything that is a measurement. */
+@utility telemetry {
+  font-family: var(--font-mono);
+  font-size: 0.6875rem;
+  line-height: 1.1;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  font-variant-numeric: tabular-nums;
+  color: var(--color-ink-3);
+}
+
+@utility hairline-top {
+  border-top: 1px solid rgb(255 255 255 / 0.08);
+}
+
+/* A 1px cyan rule that draws in on hover. */
+@utility rule-draw {
+  position: relative;
+}
+
+.rule-draw::after {
+  content: '';
+  position: absolute;
+  inset-inline: 0;
+  bottom: -1px;
+  height: 1px;
+  background: var(--color-orb);
+  transform: scaleX(0);
+  transform-origin: left;
+  transition: transform 320ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.rule-draw:hover::after,
+.rule-draw:focus-visible::after {
+  transform: scaleX(1);
+}
+
+/* Faint engineering grid used behind data panels. */
+.engineering-grid {
+  background-image:
+    linear-gradient(to right, rgb(255 255 255 / 0.04) 1px, transparent 1px),
+    linear-gradient(to bottom, rgb(255 255 255 / 0.04) 1px, transparent 1px);
+  background-size: 44px 44px;
+  mask-image: radial-gradient(ellipse 80% 70% at 50% 40%, #000 30%, transparent 78%);
+  -webkit-mask-image: radial-gradient(ellipse 80% 70% at 50% 40%, #000 30%, transparent 78%);
+}
+
+/* Legibility over the ribbon without a heavy scrim: the type carries its
+ * own soft shadow instead of dimming the artwork behind it. */
+.hero-type {
+  text-shadow:
+    0 2px 6px rgb(11 11 14 / 0.9),
+    0 10px 40px rgb(11 11 14 / 0.8);
+}
+
+.story-type .glass {
+  /* Over the ribbon the default 3% white glass lets the bands through; inside
+   * the story the cards carry small mono labels, so they get a solid ground. */
+  background: rgb(13 13 18 / 0.76);
+}
+
+.story-type {
+  text-shadow:
+    0 1px 4px rgb(11 11 14 / 0.85),
+    0 6px 22px rgb(11 11 14 / 0.7);
+}
+
+/* Subtle pointer tilt on interactive cards. The values are written from
+ * `useTiltHandlers`; without JS the card simply sits flat. */
+.tilt-card {
+  --tilt-x: 0deg;
+  --tilt-y: 0deg;
+  --lift: 0px;
+  transform: perspective(900px) rotateX(var(--tilt-x)) rotateY(var(--tilt-y))
+    translateY(var(--lift));
+  transform-style: preserve-3d;
+  transition:
+    transform 140ms ease-out,
+    border-color 200ms ease-out,
+    background-color 200ms ease-out;
+  will-change: transform;
+}
+
+.tilt-card:hover {
+  --lift: -2px;
+}
+
+/* Film-grain overlay: keeps large dark fields from banding. */
+.grain::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  opacity: 0.035;
+  mix-blend-mode: overlay;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='120' height='120'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.85' numOctaves='3'/%3E%3C/filter%3E%3Crect width='120' height='120' filter='url(%23n)'/%3E%3C/svg%3E");
+}
+
+/* Slow radar sweep for live indicators. */
+@keyframes radar-sweep {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.radar-sweep {
+  animation: radar-sweep 4s linear infinite;
+}
+
+@keyframes pulse-ring {
+  0% {
+    transform: scale(0.85);
+    opacity: 0.85;
+  }
+  70% {
+    transform: scale(1.9);
+    opacity: 0;
+  }
+  100% {
+    transform: scale(1.9);
+    opacity: 0;
+  }
+}
+
+.pulse-ring::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border-radius: 999px;
+  border: 1px solid currentColor;
+  animation: pulse-ring 2.8s cubic-bezier(0.22, 1, 0.36, 1) infinite;
+}
+
+@keyframes ticker {
+  from {
+    transform: translateX(0);
+  }
+  to {
+    transform: translateX(-50%);
+  }
+}
+
+/* Auth hero scroll cue. */
+@keyframes drift-down {
+  0%,
+  100% {
+    transform: translateY(0);
+    opacity: 0.5;
+  }
+  50% {
+    transform: translateY(6px);
+    opacity: 1;
+  }
+}
+
+.drift-down {
+  animation: drift-down 2.6s ease-in-out infinite;
+}
+
+/* ------------------------------------------------------------------ *
+ * Reduced motion: everything settles, nothing stays hidden.
+ * ------------------------------------------------------------------ */
+@media (prefers-reduced-motion: reduce) {
+  html {
+    scroll-behavior: auto;
+  }
+
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.001ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.001ms !important;
+  }
+
+  .radar-sweep,
+  .drift-down,
+  .pulse-ring::after {
+    animation: none !important;
+  }
+
+  .tilt-card,
+  .tilt-card:hover {
+    transform: none !important;
+    transition: none !important;
+  }
+}

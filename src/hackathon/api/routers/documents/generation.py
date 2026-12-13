@@ -16,6 +16,7 @@ from fastapi import (
 from ...core import validation
 from ...core.database import utcnow
 from ...core.deps import (
+    CurrentUser,
     DbConnection,
 )
 from ...models.domain import (
@@ -172,28 +173,20 @@ def _build_fill_context(
     }
 
 
-@router.post(
-    "/generate",
-    response_model=list[GeneratedDocumentPublic],
-    status_code=status.HTTP_201_CREATED,
-    summary="Generate filled PDF document(s) with user data and registry number (staff only)",
-)
-def generate_documents(
+def _generate_for_actor(
     payload: GenerateDocumentRequest,
-    staff: StaffUser,
-    db: DbConnection,
+    *,
+    actor_id: int,
+    target_user: sqlite3.Row,
+    db: sqlite3.Connection,
 ) -> list[GeneratedDocumentPublic]:
-    target_user_id = payload.userId if payload.userId is not None else int(staff["id"])
-    target_user = db.execute(
-        'SELECT * FROM "User" WHERE id = ?',
-        (target_user_id,),
-    ).fetchone()
-    if target_user is None:
-        raise HTTPException(status_code=404, detail="Target user not found.")
+    """Render, register, and persist filled PDF(s) for ``target_user``.
 
-    if target_user_id != int(staff["id"]):
-        _require_staff_branch_access(db, int(staff["id"]), target_user["branch"])
-
+    Shared by the staff endpoint (which resolves an arbitrary target after a
+    branch-permission check) and the self-service endpoint (which always pins
+    the target to the caller).
+    """
+    target_user_id = int(target_user["id"])
     parent_consent = _enforce_minor_policy(db, target_user)
 
     latest_contract = db.execute(
@@ -324,7 +317,7 @@ def generate_documents(
                 contract_doc_id,
                 str(out_path),
                 digest,
-                staff["id"],
+                actor_id,
                 now.isoformat(),
             ),
         )
@@ -343,7 +336,7 @@ def generate_documents(
 
         log_audit(
             db,
-            actor_id=staff["id"],
+            actor_id=actor_id,
             action="document.generated",
             entity="GeneratedDocument",
             entity_id=doc_id,
@@ -374,3 +367,76 @@ def generate_documents(
         (doc_id,),
     ).fetchone()
     return [_doc_from_row(row)]
+
+
+@router.post(
+    "/generate",
+    response_model=list[GeneratedDocumentPublic],
+    status_code=status.HTTP_201_CREATED,
+    summary="Generate filled PDF document(s) with user data and registry number (staff only)",
+)
+def generate_documents(
+    payload: GenerateDocumentRequest,
+    staff: StaffUser,
+    db: DbConnection,
+) -> list[GeneratedDocumentPublic]:
+    target_user_id = payload.userId if payload.userId is not None else int(staff["id"])
+    target_user = db.execute(
+        'SELECT * FROM "User" WHERE id = ?',
+        (target_user_id,),
+    ).fetchone()
+    if target_user is None:
+        raise HTTPException(status_code=404, detail="Target user not found.")
+
+    if target_user_id != int(staff["id"]):
+        _require_staff_branch_access(db, int(staff["id"]), target_user["branch"])
+
+    return _generate_for_actor(
+        payload,
+        actor_id=int(staff["id"]),
+        target_user=target_user,
+        db=db,
+    )
+
+
+@router.post(
+    "/self-generate",
+    response_model=list[GeneratedDocumentPublic],
+    status_code=status.HTTP_201_CREATED,
+    summary="Generate one of your own annexes or certificates (any authenticated user)",
+)
+def self_generate_documents(
+    payload: GenerateDocumentRequest,
+    user: CurrentUser,
+    db: DbConnection,
+) -> list[GeneratedDocumentPublic]:
+    """Self-service generation for the "My documents" workspace.
+
+    Volunteers may issue their own annexes, certificates, and activity reports.
+    The volunteering *contract* stays staff-only because it needs a designated
+    ROSPIN signatory, so it is rejected here.
+    """
+    if payload.docType == DocumentType.CONTRACT:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=(
+                "Contractul de voluntariat este generat de responsabilul de "
+                "voluntari, care desemnează și semnatarul ROSPIN."
+            ),
+        )
+
+    target_user = db.execute(
+        'SELECT * FROM "User" WHERE id = ?',
+        (int(user["id"]),),
+    ).fetchone()
+    if target_user is None:  # pragma: no cover - the session user must exist
+        raise HTTPException(status_code=404, detail="Target user not found.")
+
+    pinned = payload.model_copy(update={"userId": int(user["id"])})
+    return _generate_for_actor(
+        pinned,
+        actor_id=int(user["id"]),
+        target_user=target_user,
+        db=db,
+    )
+

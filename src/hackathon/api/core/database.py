@@ -288,7 +288,17 @@ def utcnow() -> datetime:
 
 
 def connect() -> sqlite3.Connection:
-    conn = sqlite3.connect(config.settings.database_path, timeout=15)
+    # FastAPI runs sync dependencies and sync endpoints on a threadpool and may
+    # hand each stage a different worker thread, so a connection created by
+    # ``get_db`` can be used by another thread. Each connection still belongs to
+    # exactly one request, so relaxing SQLite's thread affinity is safe here —
+    # without it, concurrent requests intermittently fail with
+    # "SQLite objects created in a thread can only be used in that same thread".
+    conn = sqlite3.connect(
+        config.settings.database_path,
+        timeout=15,
+        check_same_thread=False,
+    )
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA foreign_keys = ON")
     return conn

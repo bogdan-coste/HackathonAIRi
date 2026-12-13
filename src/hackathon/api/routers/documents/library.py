@@ -12,9 +12,11 @@ from typing import Annotated, Any
 
 from fastapi import (
     APIRouter,
+    File,
     HTTPException,
     Query,
     Response,
+    UploadFile,
     status,
 )
 from fastapi.responses import FileResponse
@@ -24,6 +26,7 @@ from ...core.deps import (
     DbConnection,
 )
 from ...models.domain import (
+    ContractStatus,
     DocumentType,
     log_audit,
     user_has_role,
@@ -35,8 +38,11 @@ from ...models.schemas import (
 )
 from ...services.pdf_templates import (
     backfill_search_index,
+    document_slug,
+    documents_dir,
     render_highlighted_page_png,
     render_highlighted_pdf,
+    sha256_bytes,
 )
 from .common import (
     STAFF_ROLES,
@@ -472,3 +478,98 @@ def preview_highlighted_document(
             "X-Highlight-Count": str(match_count),
         },
     )
+
+
+_MAX_SIGNED_PDF_BYTES = 20 * 1024 * 1024
+
+
+@router.post(
+    "/{doc_id}/signed-upload",
+    response_model=GeneratedDocumentPublic,
+    status_code=status.HTTP_201_CREATED,
+    summary="Attach a signed scan of a generated PDF and mark it SIGNED",
+)
+async def upload_signed_document(
+    doc_id: int,
+    user: CurrentUser,
+    db: DbConnection,
+    file: Annotated[UploadFile, File(description="Signed PDF scan")],
+) -> GeneratedDocumentPublic:
+    """Replace a document's file with an uploaded signed scan.
+
+    The owner or branch-authorized staff may upload. The stored PDF becomes the
+    canonical artifact for downloads, its digest is recomputed, the lifecycle
+    status moves to ``SIGNED``, and the superseded digest is recorded in the
+    audit trail so the generated original stays traceable.
+    """
+    row = _load_authorized_document(db, doc_id, user)
+    if row["status"] == ContractStatus.SIGNED.value:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Documentul este deja marcat ca semnat.",
+        )
+
+    payload = await file.read()
+    if not payload:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Fișierul încărcat este gol.",
+        )
+    if len(payload) > _MAX_SIGNED_PDF_BYTES:
+        raise HTTPException(
+            status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+            detail="Fișierul depășește limita de 20 MB.",
+        )
+    if not payload.startswith(b"%PDF-"):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Fișierul încărcat nu este un PDF valid.",
+        )
+
+    safe_reg = row["registryNumber"].replace("/", "_")
+    signed_path = documents_dir() / (
+        f"{safe_reg}_{document_slug(DocumentType(row['docType']))}"
+        f"_u{int(row['userId'])}_signed.pdf"
+    )
+    signed_path.write_bytes(payload)
+
+    previous_hash = row["sha256Hash"]
+    previous_status = row["status"]
+    new_hash = sha256_bytes(payload)
+
+    db.execute(
+        'UPDATE "GeneratedDocument" SET filePath = ?, sha256Hash = ?, status = ? WHERE id = ?',
+        (
+            str(signed_path),
+            new_hash,
+            ContractStatus.SIGNED.value,
+            doc_id,
+        ),
+    )
+    log_audit(
+        db,
+        actor_id=int(user["id"]),
+        action="document.signed_uploaded",
+        entity="GeneratedDocument",
+        entity_id=doc_id,
+        details={
+            "registryNumber": row["registryNumber"],
+            "from": previous_status,
+            "to": ContractStatus.SIGNED.value,
+            "previousSha256": previous_hash,
+            "sha256": new_hash,
+            "bytes": len(payload),
+        },
+    )
+    db.commit()
+
+    updated = db.execute(
+        """
+        SELECT d.*, u.name AS userName
+        FROM "GeneratedDocument" d
+        JOIN "User" u ON u.id = d.userId
+        WHERE d.id = ?
+        """,
+        (doc_id,),
+    ).fetchone()
+    return _doc_from_row(updated)

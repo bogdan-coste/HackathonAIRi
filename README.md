@@ -25,6 +25,24 @@ Această comandă inițializează baza de date SQLite, generează cele 5 șabloa
 docker compose up --build
 ```
 
+### Varianta 3: Interfața React (`frontend/`) — recomandat
+
+Interfața Streamlit este înlocuită de un workspace React + TypeScript + Tailwind +
+React Three Fiber în `frontend/`, care consumă **aceleași** rute FastAPI.
+
+```bash
+# 1. Backend (port 8001 — .env rezervă 8000 pentru altă aplicație)
+$env:PYTHONPATH="src"; .venv\Scripts\python.exe -m uvicorn hackathon.api.main:app --port 8001 --reload
+
+# 2. Frontend
+cd frontend
+npm install
+npm run dev        # http://localhost:5173
+```
+
+`npm run build` produce bundle-ul de producție în `frontend/dist/`. Detalii în
+[`frontend/README.md`](frontend/README.md).
+
 ---
 
 ## Structura proiectului
@@ -32,6 +50,13 @@ docker compose up --build
 ```
 Hackathon/
 ├── app.py                  # Punctul de intrare Streamlit
+├── frontend/               # Workspace React (înlocuiește UI-ul Streamlit)
+│   └── src/
+│       ├── lib/            # Client API tipizat, i18n RO/EN, hook-uri
+│       ├── state/          # Sesiune, limbă, notificări
+│       ├── components/     # Rail, mission bar, chat drawer, kit UI
+│       ├── views/          # Câte un panou pentru fiecare rol
+│       └── three/          # Rachetă procedurală, panglică tricoloră, cameră cinematică
 ├── src/hackathon/
 │   ├── api/
 │   │   ├── main.py         # Aplicația FastAPI și lifespan
@@ -107,6 +132,20 @@ Toate conturile de test au adrese `@example.com` și parola `Parola12345` (sau p
 | `minor17@example.com` | `VOLUNTAR` | `CLUJ_NAPOCA` | Minor 17 ani (blocat până la acordul părintelui) |
 | `minor15@example.com` | `PARTICIPANT` | `CLUJ_NAPOCA` | Minor 15 ani (GDPR art. 8) |
 | `financiar@example.com`, `editor.curs@example.com`, `editor.stiri@example.com`, `staff.eveniment@example.com`, `participant@example.com` | Rolurile corespunzătoare | `CLUJ_NAPOCA` | Date de test pentru modelul comun |
+
+---
+
+## Endpoint-uri adăugate pentru interfața React
+
+Interfața Streamlit existentă nu a fost modificată. Backend-ul a primit trei
+schimbări strict aditive, plus o corecție de concurență:
+
+| Rută | Efect |
+| --- | --- |
+| `POST /documents/self-generate` | Utilizatorul autentificat își generează **singur** anexele, certificatul și raportul de activitate. Contractul rămâne exclusiv în sarcina responsabilului de voluntari (necesită semnatar ROSPIN) și este respins cu `403`. |
+| `POST /documents/{doc_id}/signed-upload` | Încarcă scanul semnat (PDF, max 20 MB). Fișierul devine artefactul oficial, hash-ul SHA-256 este recalculat, statusul trece în `SIGNED`, iar hash-ul anterior este păstrat în `AuditLog`. |
+| `DEFAULT_ALLOWED_ORIGINS` | CORS permite implicit `http://localhost:5173` și `http://127.0.0.1:5173` (lângă originile Streamlit), fără a fi nevoie de `ALLOWED_ORIGINS`. |
+| `core/database.py::connect` | Conexiunea SQLite folosește `check_same_thread=False`. FastAPI rulează dependențele sincrone și endpoint-urile pe fire diferite din threadpool, iar conexiunea creată de `get_db` era folosită din alt fir — cererile concurente eșuau intermitent cu `SQLite objects created in a thread can only be used in that same thread`. |
 
 ---
 

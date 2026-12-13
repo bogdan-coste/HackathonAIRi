@@ -14,6 +14,16 @@ load_dotenv()
 
 DEFAULT_DATABASE_PATH = Path("data") / "hackathon.db"
 
+# Browser origins of the React/Vite workspace (``frontend/``) plus the legacy
+# Streamlit client. These are the defaults so the new UI works out of the box
+# without having to set ALLOWED_ORIGINS for local development.
+DEFAULT_ALLOWED_ORIGINS = (
+    "http://localhost:5173",
+    "http://127.0.0.1:5173",
+    "http://localhost:8501",
+    "http://127.0.0.1:8501",
+)
+
 
 def _int_env(name: str, default: int, *, minimum: int = 0) -> int:
     raw = os.getenv(name)
@@ -60,7 +70,9 @@ def load_settings() -> Settings:
         database_path=Path(os.getenv("DATABASE_PATH", str(DEFAULT_DATABASE_PATH))),
         session_ttl_days=_int_env("SESSION_TTL_DAYS", 7, minimum=1),
         minimum_signup_age=_int_env("MINIMUM_SIGNUP_AGE", 18, minimum=0),
-        allowed_origins=_origins_env("ALLOWED_ORIGINS", "*"),
+        allowed_origins=_origins_env(
+            "ALLOWED_ORIGINS", ",".join(DEFAULT_ALLOWED_ORIGINS)
+        ),
         demo_mode=_bool_env("DEMO_MODE", True),
     )
 

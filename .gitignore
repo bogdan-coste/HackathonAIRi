@@ -27,3 +27,17 @@ data/
 Thumbs.db
 nul
 *.log
+
+# Frontend build output and local npm cache
+frontend/dist/
+frontend/node_modules/
+frontend/.npm-cache/
+frontend/.vite/
+
+# Headless-browser scratch profiles (dev verification only)
+.edge-profile*/
+.shots/
+
+# Local agent tooling and skill assets
+/.agents/
+/.dsh/
