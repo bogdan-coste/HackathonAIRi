@@ -1,11 +1,3 @@
-"""Status-only account tools for the signed-in user.
-
-Tools never return records, identifiers, or the user id. They only report a
-coarse status (``authenticated``, ``found``, ``empty``, ...). The user id lives
-in a per-request ``principal`` mapping captured by the tool closures, so it is
-never part of the graph state, tool arguments, tool output, or model prompt.
-"""
-
 from __future__ import annotations
 
 import json

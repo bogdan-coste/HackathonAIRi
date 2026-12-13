@@ -32,6 +32,7 @@ from ...models.schemas import (
 )
 from ...services.pdf_decompose import (
     decompose_pdf,
+    is_digital_pdf,
     render_decomposition,
     write_layout_sidecar,
 )
@@ -168,6 +169,19 @@ def upload_template_pdf(
 
     target_path = templates_dir() / f"{spec.slug}_v{next_version}.pdf"
     target_path.write_bytes(pdf_bytes)
+
+    # A scan or image-only export has no spans to blank, so it would bake the
+    # sample values into the stored template. Reject it with a clear message.
+    if not is_digital_pdf(target_path, min_chars=1):
+        target_path.unlink(missing_ok=True)
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail=(
+                "The uploaded PDF has no usable text layer. Upload a digital "
+                "PDF (not a scan or image-only export) so the template can be "
+                "reduced to a blank layout."
+            ),
+        )
 
     # Reduce the upload to its layout before storing it: decompose the PDF,
     # drop value-like text spans, and keep the rebuilt blank form as template.

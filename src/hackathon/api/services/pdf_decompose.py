@@ -210,70 +210,118 @@ def _hex_to_rgb(value: Any) -> tuple[float, float, float] | None:
 
 
 _FONT_NAMES = {
-    "regular": "HACKREG",
-    "bold": "HACKBLD",
-    "italic": "HACKITL",
-    "bolditalic": "HACKBIT",
+    ("sans", "regular"): "HACKREG",
+    ("sans", "bold"): "HACKBLD",
+    ("sans", "italic"): "HACKITL",
+    ("sans", "bolditalic"): "HACKBIT",
+    ("serif", "regular"): "HACKSREG",
+    ("serif", "bold"): "HACKSBLD",
+    ("serif", "italic"): "HACKSITL",
+    ("serif", "bolditalic"): "HACKSBIT",
 }
 
 _BASE14_FONTS = {
-    "regular": "helv",
-    "bold": "hebo",
-    "italic": "heit",
-    "bolditalic": "hebi",
+    ("sans", "regular"): "helv",
+    ("sans", "bold"): "hebo",
+    ("sans", "italic"): "heit",
+    ("sans", "bolditalic"): "hebi",
+    ("serif", "regular"): "tiro",
+    ("serif", "bold"): "tibo",
+    ("serif", "italic"): "tiit",
+    ("serif", "bolditalic"): "tibi",
 }
+
+_SERIF_MARKERS = (
+    "times",
+    "serif",
+    "georgia",
+    "cambria",
+    "constantia",
+    "garamond",
+    "palatino",
+    "book antiqua",
+    "bookman",
+)
 
 
 @functools.lru_cache(maxsize=1)
-def _font_files() -> dict[str, str]:
+def _font_files() -> dict[tuple[str, str], str]:
     windir = Path(os.environ.get("WINDIR", r"C:\Windows"))
     candidates = {
-        "regular": [
+        ("sans", "regular"): [
             windir / "Fonts" / "arial.ttf",
             Path("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"),
             Path("/System/Library/Fonts/Supplemental/Arial.ttf"),
         ],
-        "bold": [
+        ("sans", "bold"): [
             windir / "Fonts" / "arialbd.ttf",
             Path("/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf"),
             Path("/System/Library/Fonts/Supplemental/Arial Bold.ttf"),
         ],
-        "italic": [
+        ("sans", "italic"): [
             windir / "Fonts" / "ariali.ttf",
             Path("/usr/share/fonts/truetype/dejavu/DejaVuSans-Oblique.ttf"),
             Path("/System/Library/Fonts/Supplemental/Arial Italic.ttf"),
         ],
-        "bolditalic": [
+        ("sans", "bolditalic"): [
             windir / "Fonts" / "arialbi.ttf",
             Path("/usr/share/fonts/truetype/dejavu/DejaVuSans-BoldOblique.ttf"),
             Path("/System/Library/Fonts/Supplemental/Arial Bold Italic.ttf"),
         ],
+        ("serif", "regular"): [
+            windir / "Fonts" / "times.ttf",
+            Path("/usr/share/fonts/truetype/liberation/LiberationSerif-Regular.ttf"),
+            Path("/usr/share/fonts/truetype/dejavu/DejaVuSerif.ttf"),
+            Path("/System/Library/Fonts/Supplemental/Times New Roman.ttf"),
+        ],
+        ("serif", "bold"): [
+            windir / "Fonts" / "timesbd.ttf",
+            Path("/usr/share/fonts/truetype/liberation/LiberationSerif-Bold.ttf"),
+            Path("/usr/share/fonts/truetype/dejavu/DejaVuSerif-Bold.ttf"),
+        ],
+        ("serif", "italic"): [
+            windir / "Fonts" / "timesi.ttf",
+            Path("/usr/share/fonts/truetype/liberation/LiberationSerif-Italic.ttf"),
+            Path("/usr/share/fonts/truetype/dejavu/DejaVuSerif-Italic.ttf"),
+        ],
+        ("serif", "bolditalic"): [
+            windir / "Fonts" / "timesbi.ttf",
+            Path("/usr/share/fonts/truetype/liberation/LiberationSerif-BoldItalic.ttf"),
+            Path("/usr/share/fonts/truetype/dejavu/DejaVuSerif-BoldItalic.ttf"),
+        ],
     }
-    files: dict[str, str] = {}
-    for kind, paths in candidates.items():
+    files: dict[tuple[str, str], str] = {}
+    for key, paths in candidates.items():
         for path in paths:
             if path.is_file():
-                files[kind] = str(path)
+                files[key] = str(path)
                 break
     return files
 
 
-def _register_fonts(page: Any) -> dict[str, str]:
-    """Register Arial/DejaVu variants per page; fall back to Base-14 fonts."""
+def _register_fonts(page: Any) -> dict[tuple[str, str], str]:
+    """Register sans/serif variants per page; fall back to Base-14 fonts."""
     files = _font_files()
-    names: dict[str, str] = {}
-    for kind, name in _FONT_NAMES.items():
-        path = files.get(kind)
+    names: dict[tuple[str, str], str] = {}
+    for key, name in _FONT_NAMES.items():
+        path = files.get(key)
         if path is not None:
             try:
                 page.insert_font(fontname=name, fontfile=path)
             except Exception:  # noqa: BLE001 - fall back to Base-14
-                names[kind] = _BASE14_FONTS[kind]
+                names[key] = _BASE14_FONTS[key]
             else:
-                names[kind] = name
+                names[key] = name
             continue
-        names[kind] = _BASE14_FONTS[kind]
+        names[key] = _BASE14_FONTS[key]
     return names
+
+
+def _font_family(span: Mapping[str, Any]) -> str:
+    font = str(span.get("font") or "").lower()
+    if "sans" in font:
+        return "sans"
+    return "serif" if any(marker in font for marker in _SERIF_MARKERS) else "sans"
 
 
 def _font_kind(span: Mapping[str, Any]) -> str:
@@ -290,7 +338,7 @@ def _font_kind(span: Mapping[str, Any]) -> str:
     return "regular"
 
 
-def _draw_text(page: Any, span: Mapping[str, Any], fonts: Mapping[str, str]) -> None:
+def _draw_text(page: Any, span: Mapping[str, Any], fonts: Mapping[tuple[str, str], str]) -> None:
     text = str(span.get("text") or "")
     bbox = span.get("bbox")
     origin = span.get("origin")
@@ -306,7 +354,9 @@ def _draw_text(page: Any, span: Mapping[str, Any], fonts: Mapping[str, str]) -> 
         return
 
     color = _hex_to_rgb(span.get("color")) or (0.0, 0.0, 0.0)
-    fontname = fonts[_font_kind(span)]
+    kind = _font_kind(span)
+    family = _font_family(span)
+    fontname = fonts.get((family, kind)) or fonts.get(("sans", kind)) or _BASE14_FONTS[("sans", kind)]
     try:
         page.insert_text((x, y), text, fontsize=size, fontname=fontname, color=color)
     except Exception:  # noqa: BLE001 - try a plain Base-14 font
@@ -392,8 +442,40 @@ def _is_bold(span: Mapping[str, Any]) -> bool:
     return "bold" in font or bool(int(span.get("flags") or 0) & 16)
 
 
+_PLACEHOLDER_RE = re.compile(
+    r"\{\{[^{}]+\}\}|\[[^\[\]]*[A-Za-zĂÂÎȘȚăâîșț][^\[\]]*\]"
+)
+_REGISTRY_LABEL_RE = re.compile(r"nr\.?\s*registru|registru\s*nr", re.IGNORECASE)
+
+
+def _has_placeholder(text: str) -> bool:
+    return _PLACEHOLDER_RE.search(text) is not None
+
+
+def _row_is_form(row: Sequence[Mapping[str, Any]]) -> bool:
+    """Return True when a row reads as ``label | value``, not as prose.
+
+    Prose lines can be split into several spans by font changes (bold entity
+    names, placeholders, italics). Dropping every span after the first one
+    therefore deletes entire sentences, so only rows with a clear label and a
+    horizontal value column are treated as form rows.
+    """
+    if len(row) < 2:
+        return False
+    first = row[0]
+    text = _span_text(first).strip()
+    if not text:
+        return False
+    gap = _span_bbox(row[1])[0] - _span_bbox(first)[2]
+    if gap < 4.0:
+        return False
+    if text.endswith(":") and len(text) <= 45:
+        return True
+    return _is_bold(first) and len(text) <= 60 and gap >= 18.0
+
+
 def _blank_spans(spans: Sequence[Any]) -> list[dict[str, Any]]:
-    """Drop value-like text spans while keeping labels, headings, and options."""
+    """Drop values while keeping prose, labels, headings, and placeholders."""
     rows: list[list[dict[str, Any]]] = []
     prepared = [span for span in spans if isinstance(span, dict) and _span_text(span)]
     prepared.sort(key=lambda span: (_span_bbox(span)[1], _span_bbox(span)[0]))
@@ -410,58 +492,33 @@ def _blank_spans(spans: Sequence[Any]) -> list[dict[str, Any]]:
         rows.append([span])
 
     kept: list[dict[str, Any]] = []
-    value_x_start: float | None = None
-    last_value_bottom: float | None = None
-    last_row_height = 8.0
-
     for row in rows:
         row.sort(key=lambda span: _span_bbox(span)[0])
 
-        if len(row) == 1 and value_x_start is not None and last_value_bottom is not None:
-            span = row[0]
-            bbox = _span_bbox(span)
-            close = abs(bbox[1] - last_value_bottom) <= max(8.0, last_row_height * 2.2)
-            if (
-                not _is_label_like(span)
-                and not _is_bold(span)
-                and bbox[0] >= value_x_start - 4.0
-                and close
-            ):
-                last_value_bottom = bbox[3]
-                continue
+        if _row_is_form(row):
+            for index, span in enumerate(row):
+                text = _span_text(span)
+                if index == 0 or _is_label_like(span):
+                    cleaned = _clean_blank_text(text)
+                    if cleaned:
+                        kept.append({**span, "text": cleaned})
+                elif _has_placeholder(text):
+                    kept.append(span)
+                # Other non-label spans in a form row are sample values.
+            continue
 
-        row_kept: list[dict[str, Any]] = []
-        dropped_x: list[float] = []
-        for index, span in enumerate(row):
+        for span in row:
             text = _span_text(span)
-            bbox = _span_bbox(span)
-            lower = text.lower()
-            stripped = _label_prefix(text)
-            label_like = stripped is not None or text.endswith(":") or lower in _RADIO_TOKENS
-
-            if index == 0 or label_like or _is_bold(span):
-                row_kept.append({**span, "text": stripped} if stripped is not None else span)
+            if _is_value_token(text):
+                continue
+            prefix = _label_prefix(text)
+            short_label = prefix is not None and len(prefix) <= 45
+            if short_label or _REGISTRY_LABEL_RE.search(text):
+                cleaned = _clean_blank_text(text)
+                if cleaned:
+                    kept.append({**span, "text": cleaned})
             else:
-                dropped_x.append(bbox[0])
-
-        if len(row) == 1 and len(row_kept) == 1:
-            text = _span_text(row_kept[0])
-            if _is_value_token(text) and not text.endswith(":"):
-                row_kept = []
-
-        if dropped_x:
-            candidate = min(dropped_x)
-            value_x_start = candidate if value_x_start is None else min(value_x_start, candidate)
-            last_value_bottom = max(_span_bbox(span)[3] for span in row)
-            last_row_height = max(
-                8.0, max(_span_bbox(span)[3] - _span_bbox(span)[1] for span in row)
-            )
-
-        kept.extend(
-            {**span, "text": cleaned}
-            for span in row_kept
-            if (cleaned := _clean_blank_text(_span_text(span)))
-        )
+                kept.append(span)
     return kept
 
 
@@ -523,7 +580,7 @@ def _draw_image(page: Any, image: Mapping[str, Any]) -> None:
     try:
         stream = base64.b64decode(data)
         page.insert_image(pymupdf.Rect(bbox), stream=stream)
-    except Exception:
+    except Exception:  # noqa: BLE001 - skip unreadable embedded images
         return
 
 

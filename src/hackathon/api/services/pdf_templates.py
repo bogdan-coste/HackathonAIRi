@@ -17,7 +17,6 @@ import sqlite3
 import unicodedata
 from collections.abc import Iterable
 from dataclasses import dataclass
-from datetime import date
 from pathlib import Path
 from typing import Any, cast
 from xml.sax.saxutils import escape
@@ -42,6 +41,7 @@ from reportlab.platypus import (
 from ..core.config import settings
 from ..core.database import utcnow
 from ..models.domain import DocumentType
+from .pdf_decompose import decompose_pdf
 
 ROSPIN_NAVY = colors.HexColor("#0B2545")
 ROSPIN_ACCENT = colors.HexColor("#134074")
@@ -128,6 +128,10 @@ _FONTS_REGISTERED = False
 _FONT_REGULAR = "Helvetica"
 _FONT_BOLD = "Helvetica-Bold"
 
+_SERIF_FONTS_REGISTERED = False
+_FONT_SERIF_REGULAR = "Times-Roman"
+_FONT_SERIF_BOLD = "Times-Bold"
+
 
 def _ensure_fonts() -> tuple[str, str]:
     """Register a UTF-8 TrueType font supporting Romanian diacritics (ăâîșț)."""
@@ -160,6 +164,39 @@ def _ensure_fonts() -> tuple[str, str]:
 
     _FONTS_REGISTERED = True
     return _FONT_REGULAR, _FONT_BOLD
+
+
+def _ensure_serif_fonts() -> tuple[str, str]:
+    """Register a UTF-8 serif font so overlaid values match Times-like templates."""
+    global _SERIF_FONTS_REGISTERED, _FONT_SERIF_REGULAR, _FONT_SERIF_BOLD
+    if _SERIF_FONTS_REGISTERED:
+        return _FONT_SERIF_REGULAR, _FONT_SERIF_BOLD
+
+    win_fonts = Path(os.environ.get("WINDIR", r"C:\Windows")) / "Fonts"
+    candidates = (
+        (win_fonts / "times.ttf", win_fonts / "timesbd.ttf"),
+        (
+            Path("/usr/share/fonts/truetype/liberation/LiberationSerif-Regular.ttf"),
+            Path("/usr/share/fonts/truetype/liberation/LiberationSerif-Bold.ttf"),
+        ),
+        (
+            Path("/usr/share/fonts/truetype/dejavu/DejaVuSerif.ttf"),
+            Path("/usr/share/fonts/truetype/dejavu/DejaVuSerif-Bold.ttf"),
+        ),
+    )
+    for regular_path, bold_path in candidates:
+        if regular_path.is_file():
+            pdfmetrics.registerFont(TTFont("RospinSerif", str(regular_path)))
+            _FONT_SERIF_REGULAR = "RospinSerif"
+            if bold_path.is_file():
+                pdfmetrics.registerFont(TTFont("RospinSerif-Bold", str(bold_path)))
+                _FONT_SERIF_BOLD = "RospinSerif-Bold"
+            else:
+                _FONT_SERIF_BOLD = "RospinSerif"
+            break
+
+    _SERIF_FONTS_REGISTERED = True
+    return _FONT_SERIF_REGULAR, _FONT_SERIF_BOLD
 
 
 def sha256_bytes(data: bytes) -> str:
@@ -768,6 +805,473 @@ def render_bundled_standard_pdf(
     return buffer.getvalue()
 
 
+def _find_registry_box(
+    template_pdf_path: Path,
+) -> tuple[float, float, float, float] | None:
+    """Locate the dark rounded registry/date box in the top-right of page 1."""
+    try:
+        import pymupdf
+    except Exception:  # noqa: BLE001 - the light stamp remains available
+        return None
+    try:
+        document = pymupdf.open(str(template_pdf_path))
+    except Exception:  # noqa: BLE001 - unreadable templates use the fallback stamp
+        return None
+    try:
+        if not len(document):
+            return None
+        page = document[0]
+        page_width = float(page.rect.width)
+        for drawing in page.get_drawings():
+            rect = drawing.get("rect")
+            fill = drawing.get("fill")
+            if rect is None or not isinstance(fill, tuple) or len(fill) < 3:
+                continue
+            luminance = 0.2126 * fill[0] + 0.7152 * fill[1] + 0.0722 * fill[2]
+            width = float(rect.width)
+            height = float(rect.height)
+            if (
+                luminance < 0.5
+                and float(rect.x0) >= page_width * 0.55
+                and float(rect.x1) <= page_width
+                and float(rect.y0) < 120
+                and 80.0 <= width <= 280.0
+                and 24.0 <= height <= 90.0
+            ):
+                return (float(rect.x0), float(rect.y0), float(rect.x1), float(rect.y1))
+    finally:
+        document.close()
+    return None
+
+
+def _draw_registry_box(
+    c: canvas.Canvas,
+    box: tuple[float, float, float, float],
+    *,
+    page_width: float,
+    page_height: float,
+    x_offset: float,
+    y_offset: float,
+    draw_width: float,
+    draw_height: float,
+    regular: str,
+    bold: str,
+    registry_number: str,
+    issue_date: str,
+) -> None:
+    """Fill the template's own dark box with the two registry/date rows."""
+    x0, y0, x1, y1 = box
+    scale_x = draw_width / page_width if page_width else 1.0
+    scale_y = draw_height / page_height if page_height else 1.0
+    box_height = max(1.0, y1 - y0)
+
+    label_size = 7.5 * scale_y
+    value_size = 10.5 * scale_y
+    label_x = x_offset + (x0 + 7.0) * scale_x
+    value_x = x_offset + (x0 + (x1 - x0) * 0.45) * scale_x
+    row1 = y_offset + (page_height - (y0 + box_height * 0.30)) * scale_y
+    row2 = y_offset + (page_height - (y0 + box_height * 0.70)) * scale_y
+
+    c.setFillColor(colors.HexColor("#8FB3D9"))
+    c.setFont(regular, label_size)
+    c.drawString(label_x, row1, "NR. REGISTRU")
+    c.drawString(label_x, row2, "DATA")
+
+    c.setFillColor(colors.white)
+    c.setFont(bold, value_size)
+    c.drawString(value_x, row1, registry_number[:18])
+    c.drawString(value_x, row2, issue_date[:12])
+
+
+_PLACEHOLDER_TOKEN_RE = re.compile(r"\[[^\[\]]+\]")
+_SERIF_FONT_MARKERS = (
+    "times",
+    "serif",
+    "georgia",
+    "cambria",
+    "constantia",
+    "garamond",
+    "palatino",
+    "antiqua",
+    "bookman",
+)
+_DASHES = "\u2010\u2011\u2012\u2013\u2014\u2015\u2212"
+
+
+def _normalize_placeholder(token: str) -> str:
+    text = token.strip().strip("[]")
+    text = text.replace("\u00ad", "-").replace("\u00a0", " ")
+    text = text.replace("\u037e", ";")
+    for dash in _DASHES:
+        text = text.replace(dash, "-")
+    return " ".join(text.split()).strip(" .,;:").upper()
+
+
+def _placeholder_values(ctx: dict[str, Any]) -> dict[str, str]:
+    """Map bracketed template placeholders to database-driven context values."""
+    raw_volunteer = ctx.get("volunteer")
+    volunteer = raw_volunteer if isinstance(raw_volunteer, dict) else {}
+    activities = str(ctx.get("activities_summary") or "Sprijin în organizarea activităților educaționale și a evenimentelor ROSPIN").strip().removesuffix(".")
+    competencies = str(ctx.get("competencies") or activities).strip().removesuffix(".")
+    coordinator = str(ctx.get("coordinator_name") or "Coordonator Voluntari ROSPIN")
+    registry_number = str(ctx.get("registry_number") or "")
+    issue_date = str(ctx.get("issue_date") or "")
+    period_end = str(ctx.get("period_end") or issue_date)
+    name = str(volunteer.get("name") or "")
+    email = str(volunteer.get("email") or "")
+    branch = str(volunteer.get("branch") or "ROSPIN").replace("_", " ").title()
+    contact = f"{coordinator} (ROSPIN) · {name}" + (f" ({email})" if email else "")
+    return {
+        "NUMĂR": registry_number,
+        "DATA": issue_date,
+        "DATA SEMNĂRII": issue_date,
+        "DATA ÎNCETĂRII SAU FINALIZAREA ACTIVITĂȚILOR PREVĂZUTE LA ART. 1": period_end,
+        "DENUMIREA COMPLETĂ A ENTITĂȚII PARTENERE": name,
+        "DENUMIREA ENTITĂȚII PARTENERE": name,
+        "ADRESA COMPLETĂ": str(volunteer.get("address") or ""),
+        "CIF/CUI": str(volunteer.get("cnp") or ""),
+        "NUME ȘI PRENUME REPREZENTANT": name,
+        "NUME REPREZENTANT PARTENER": name,
+        "FUNCȚIE": "Voluntar",
+        "E-MAIL PARTENER": email,
+        "SCOPUL COLABORĂRII": activities,
+        "DESCRIEREA OBIECTULUI COLABORĂRII ȘI A OBIECTIVELOR URMĂRITE": activities,
+        "DESCRIEREA ENTITĂȚII ȘI A DOMENIULUI SĂU DE ACTIVITATE": f"Voluntar ROSPIN, filiala {branch}",
+        "DENUMIREA ȘI DESCRIEREA ACTIVITĂȚILOR/PROIECTELOR, PERIOADA ȘI LOCUL DESFĂȘURĂRII, DUPĂ CAZ": activities,
+        "ACTIVITĂȚI, CONTRIBUȚII, LIVRABILE ȘI TERMENE ASUMATE DE ROSPIN": (
+            "Coordonare, îndrumare și sprijin logistic din partea ROSPIN"
+        ),
+        "ACTIVITĂȚI, CONTRIBUȚII, LIVRABILE ȘI TERMENE ASUMATE DE PARTENER": competencies,
+        "CONTRIBUȚII MATERIALE, LOGISTICE ȘI/SAU FINANCIARE, REPARTIZAREA COSTURILOR ȘI, DACĂ ESTE CAZUL, DATE BANCARE; DACĂ NU SE APLICĂ, SE PRECIZEAZĂ ACEST LUCRU": "Nu se aplică",
+        "RESPONSABILI DE PROIECT DIN PARTEA FIECĂREI PĂRȚI, DATE DE CONTACT, MODUL ȘI FRECVENȚA COORDONĂRII, DUPĂ CAZ": contact,
+    }
+
+
+def _span_box(span: dict[str, Any]) -> list[float]:
+    bbox = span.get("bbox")
+    if isinstance(bbox, (list, tuple)) and len(bbox) >= 4:
+        return [float(part) for part in bbox[:4]]
+    return [0.0, 0.0, 0.0, 0.0]
+
+
+def _substitute_span_texts(
+    spans: list[dict[str, Any]], values: dict[str, str]
+) -> dict[int, str]:
+    """Replace bracket tokens across spans; return ``{span_index: new_text}``."""
+    ordered = [
+        index
+        for index, span in enumerate(spans)
+        if isinstance(span, dict) and str(span.get("text") or "")
+    ]
+    if not ordered:
+        return {}
+    ordered.sort(
+        key=lambda index: (round(_span_box(spans[index])[1], 1), _span_box(spans[index])[0])
+    )
+
+    parts: list[str] = []
+    bounds: list[tuple[int, int, int]] = []
+    cursor = 0
+    for index in ordered:
+        if parts:
+            parts.append(" ")
+            cursor += 1
+        text = str(spans[index].get("text") or "")
+        bounds.append((index, cursor, cursor + len(text)))
+        parts.append(text)
+        cursor += len(text)
+    page_text = "".join(parts)
+
+    edits: dict[int, list[tuple[int, int, str]]] = {}
+    for match in _PLACEHOLDER_TOKEN_RE.finditer(page_text):
+        value = values.get(_normalize_placeholder(match.group(0)))
+        if value is None:
+            continue
+        start, end = match.span()
+        covered = [item for item in bounds if item[2] > start and item[1] < end]
+        for position, (index, span_start, span_end) in enumerate(covered):
+            local_start = max(start, span_start) - span_start
+            local_end = min(end, span_end) - span_start
+            replacement = value if position == 0 else ""
+            edits.setdefault(index, []).append((local_start, local_end, replacement))
+
+    new_texts: dict[int, str] = {}
+    for index, span_edits in edits.items():
+        text = str(spans[index].get("text") or "")
+        for local_start, local_end, replacement in sorted(
+            span_edits, key=lambda edit: edit[0], reverse=True
+        ):
+            text = text[:local_start] + replacement + text[local_end:]
+        new_texts[index] = text.lstrip(" ,;")
+    return new_texts
+
+
+def _group_span_rows(
+    spans: list[dict[str, Any]], order: list[int]
+) -> list[list[int]]:
+    """Group spans into visual rows by baseline proximity, left to right."""
+    rows: list[list[int]] = []
+    current: list[int] = []
+    anchor = None
+    for index in order:
+        y0 = _span_box(spans[index])[1]
+        if anchor is not None and abs(y0 - anchor) <= 3.0:
+            current.append(index)
+        else:
+            if current:
+                rows.append(current)
+            current = [index]
+            anchor = y0
+    if current:
+        rows.append(current)
+    for row in rows:
+        row.sort(key=lambda index: _span_box(spans[index])[0])
+    return rows
+
+
+def _placeholder_overlays(
+    template_pdf_path: Path, ctx: dict[str, Any]
+) -> dict[int, list[dict[str, Any]]]:
+    """Return per-page rows that should be redrawn with database values."""
+    try:
+        document = decompose_pdf(template_pdf_path, include_images=False)
+    except Exception:  # noqa: BLE001 - non-digital templates simply get no overlay
+        return {}
+    values = _placeholder_values(ctx)
+    overlays: dict[int, list[dict[str, Any]]] = {}
+    for page_index, page in enumerate(document.get("pages") or []):
+        if int(page.get("rotation") or 0):
+            continue
+        raw_spans = page.get("text") or []
+        spans = [span if isinstance(span, dict) else {} for span in raw_spans]
+        new_texts = _substitute_span_texts(spans, values)
+        if not new_texts:
+            continue
+        usable = [
+            index
+            for index, span in enumerate(spans)
+            if str(span.get("text") or "") and _span_box(span)[2] > _span_box(span)[0]
+        ]
+        order = sorted(
+            usable,
+            key=lambda index: (round(_span_box(spans[index])[1], 1), _span_box(spans[index])[0]),
+        )
+        entries: list[dict[str, Any]] = []
+        for row in _group_span_rows(spans, order):
+            if not any(index in new_texts for index in row):
+                continue
+            row_spans: list[dict[str, Any]] = []
+            for index in row:
+                span = spans[index]
+                x0, _y0, _x1, y1 = _span_box(span)
+                origin = span.get("origin")
+                if not isinstance(origin, (list, tuple)) or len(origin) < 2:
+                    origin = (x0, y1)
+                row_spans.append(
+                    {
+                        "text": new_texts.get(index, str(span.get("text") or "")),
+                        "orig_text": str(span.get("text") or ""),
+                        "origin": (float(origin[0]), float(origin[1])),
+                        "font": span.get("font"),
+                        "flags": span.get("flags"),
+                        "size": float(span.get("size") or 10.0),
+                        "color": span.get("color"),
+                    }
+                )
+            boxes = [_span_box(spans[index]) for index in row]
+            entries.append(
+                {
+                    "bbox": [
+                        min(box[0] for box in boxes),
+                        min(box[1] for box in boxes),
+                        max(box[2] for box in boxes),
+                        max(box[3] for box in boxes),
+                    ],
+                    "spans": row_spans,
+                }
+            )
+        if entries:
+            _fold_orphan_punctuation(entries)
+            overlays[page_index] = entries
+    return overlays
+
+
+def _fold_orphan_punctuation(entries: list[dict[str, Any]]) -> None:
+    """Move punctuation left on a blanked continuation line onto the row above."""
+    for position, entry in enumerate(entries):
+        stripped = "".join(span["text"] for span in entry["spans"]).strip()
+        if not stripped or stripped.strip(" .,;:"):
+            continue
+        if position > 0:
+            for earlier in range(position - 1, -1, -1):
+                target = next(
+                    (span for span in reversed(entries[earlier]["spans"]) if span["text"]),
+                    None,
+                )
+                if target is not None:
+                    target["text"] += stripped
+                    break
+        for span in entry["spans"]:
+            span["text"] = ""
+
+
+def _overlay_font_name(
+    entry: dict[str, Any],
+    *,
+    sans_regular: str,
+    sans_bold: str,
+    serif_regular: str,
+    serif_bold: str,
+) -> str:
+    font = str(entry.get("font") or "").lower()
+    flags = int(entry.get("flags") or 0)
+    bold = "bold" in font or bool(flags & 16)
+    serif = "sans" not in font and any(marker in font for marker in _SERIF_FONT_MARKERS)
+    if serif:
+        return serif_bold if bold else serif_regular
+    return sans_bold if bold else sans_regular
+
+
+def _draw_overlay_span(
+    c: canvas.Canvas,
+    span: dict[str, Any],
+    font_name: str,
+    text: str,
+    x: float,
+    *,
+    factor: float,
+    scale_x: float,
+    scale_y: float,
+    page_height: float,
+    x_offset: float,
+    y_offset: float,
+) -> None:
+    color = span.get("color")
+    c.setFillColor(
+        colors.HexColor(color)
+        if isinstance(color, str) and color.startswith("#")
+        else colors.black
+    )
+    c.setFont(font_name, max(5.0, span["size"] * factor * scale_y))
+    c.drawString(
+        x_offset + x * scale_x,
+        y_offset + (page_height - span["origin"][1]) * scale_y,
+        text,
+    )
+
+
+def _draw_placeholder_overlays(
+    c: canvas.Canvas,
+    entries: list[dict[str, Any]],
+    *,
+    page_width: float,
+    page_height: float,
+    x_offset: float,
+    y_offset: float,
+    draw_width: float,
+    draw_height: float,
+    sans_regular: str,
+    sans_bold: str,
+    serif_regular: str,
+    serif_bold: str,
+) -> None:
+    """Cover each affected row and redraw its spans left-to-right with data."""
+    scale_x = draw_width / page_width if page_width else 1.0
+    scale_y = draw_height / page_height if page_height else 1.0
+    right_edge = page_width - 18.0
+
+    for entry in entries:
+        x0, y0, x1, y1 = entry["bbox"]
+        x0 = max(0.0, x0 - 2.0)
+        y0 -= 1.0
+        x1 = page_width - 18.0
+        y1 += 1.0
+        c.setFillColor(colors.white)
+        c.rect(
+            x_offset + x0 * scale_x,
+            y_offset + (page_height - y1) * scale_y,
+            max(1.0, (x1 - x0) * scale_x),
+            max(1.0, (y1 - y0) * scale_y),
+            fill=1,
+            stroke=0,
+        )
+        row_spans = entry["spans"]
+        combined = "".join(span["text"] for span in row_spans)
+        if not combined.strip(" .,;:·-—"):
+            continue
+
+        metrics: list[tuple[dict[str, Any], str, float, float, float]] = []
+        previous_right = None
+        column_layout = False
+        for span in row_spans:
+            font_name = _overlay_font_name(
+                span,
+                sans_regular=sans_regular,
+                sans_bold=sans_bold,
+                serif_regular=serif_regular,
+                serif_bold=serif_bold,
+            )
+            size = span["size"]
+            orig_text = span["orig_text"]
+            new_text = span["text"]
+            old_width = pdfmetrics.stringWidth(orig_text, font_name, size) if orig_text else 0.0
+            new_width = pdfmetrics.stringWidth(new_text, font_name, size) if new_text else 0.0
+            gap = 0.0 if previous_right is None else span["origin"][0] - previous_right
+            if gap > 48.0:
+                column_layout = True
+            metrics.append((span, font_name, old_width, new_width, gap))
+            previous_right = span["origin"][0] + old_width
+
+        start_x = row_spans[0]["origin"][0]
+        available = max(12.0, right_edge - start_x)
+
+        if column_layout:
+            delta = 0.0
+            rightmost = start_x
+            for span, _font, old_width, new_width, _gap in metrics:
+                rightmost = max(rightmost, span["origin"][0] + delta + new_width)
+                delta += new_width - old_width
+            width_span = rightmost - start_x
+            factor = available / width_span if width_span > available > 0 else 1.0
+            delta = 0.0
+            for span, font_name, old_width, new_width, _gap in metrics:
+                text = span["text"]
+                if text:
+                    _draw_overlay_span(
+                        c, span, font_name, text,
+                        span["origin"][0] + delta,
+                        factor=factor, scale_x=scale_x, scale_y=scale_y,
+                        page_height=page_height, x_offset=x_offset, y_offset=y_offset,
+                    )
+                delta += (new_width - old_width) * factor
+        else:
+            total = 0.0
+            drawn = False
+            for span, font_name, _old, new_width, gap in metrics:
+                if not span["text"]:
+                    continue
+                if drawn and gap > 0.6:
+                    total += pdfmetrics.stringWidth(" ", font_name, span["size"])
+                total += new_width
+                drawn = True
+            factor = available / total if total > available > 0 else 1.0
+            run_x = start_x
+            drawn = False
+            for span, font_name, _old, new_width, gap in metrics:
+                text = span["text"]
+                if not text:
+                    continue
+                if drawn and gap > 0.6:
+                    run_x += pdfmetrics.stringWidth(" ", font_name, span["size"] * factor)
+                _draw_overlay_span(
+                    c, span, font_name, text, run_x,
+                    factor=factor, scale_x=scale_x, scale_y=scale_y,
+                    page_height=page_height, x_offset=x_offset, y_offset=y_offset,
+                )
+                run_x += new_width * factor
+                drawn = True
+
+
 def render_custom_template_pdf(
     template_pdf_path: Path,
     doc_type: DocumentType,
@@ -782,7 +1286,10 @@ def render_custom_template_pdf(
     import pypdfium2 as pdfium
 
     regular, bold = _ensure_fonts()
+    serif_regular, serif_bold = _ensure_serif_fonts()
     pdf_doc = pdfium.PdfDocument(str(template_pdf_path))
+    registry_box = _find_registry_box(template_pdf_path)
+    overlays = _placeholder_overlays(template_pdf_path, ctx)
     v = ctx["volunteer"]
     reg_no = ctx["registry_number"]
     issue_date = ctx["issue_date"]
@@ -810,22 +1317,67 @@ def render_custom_template_pdf(
                 height=draw_h,
             )
 
-            # Stamp official registry & volunteer header on page 1
+            pdf_page_width, pdf_page_height = (
+                float(part) for part in page.get_size()
+            )
+            entries = overlays.get(index)
+            if entries:
+                _draw_placeholder_overlays(
+                    c,
+                    entries,
+                    page_width=pdf_page_width,
+                    page_height=pdf_page_height,
+                    x_offset=x_offset,
+                    y_offset=y_offset,
+                    draw_width=draw_w,
+                    draw_height=draw_h,
+                    sans_regular=regular,
+                    sans_bold=bold,
+                    serif_regular=serif_regular,
+                    serif_bold=serif_bold,
+                )
+
+            # Stamp the official registry/date in the template's own header box,
+            # falling back to the light stamp when no such box exists.
             if index == 0:
-                box_w = 78 * mm
-                box_h = 18 * mm
-                box_x = page_w - box_w - 10 * mm
-                box_y = page_h - box_h - 8 * mm
-                c.setFillColor(colors.Color(0.95, 0.97, 1.0, alpha=0.92))
-                c.setStrokeColor(ROSPIN_NAVY)
-                c.setLineWidth(0.8)
-                c.roundRect(box_x, box_y, box_w, box_h, 3, fill=1, stroke=1)
-                c.setFillColor(ROSPIN_NAVY)
-                c.setFont(bold, 8)
-                c.drawString(box_x + 4 * mm, box_y + 12.5 * mm, f"Nr. registru: {reg_no}  |  Data: {issue_date}")
-                c.setFont(regular, 7.5)
-                c.drawString(box_x + 4 * mm, box_y + 7.5 * mm, f"Voluntar: {v['name'][:36]}")
-                c.drawString(box_x + 4 * mm, box_y + 3 * mm, f"ROSPIN {doc_type.value} · Șablon personalizat v{version}")
+                if registry_box is not None:
+                    _draw_registry_box(
+                        c,
+                        registry_box,
+                        page_width=pdf_page_width,
+                        page_height=pdf_page_height,
+                        x_offset=x_offset,
+                        y_offset=y_offset,
+                        draw_width=draw_w,
+                        draw_height=draw_h,
+                        regular=regular,
+                        bold=bold,
+                        registry_number=reg_no,
+                        issue_date=issue_date,
+                    )
+                else:
+                    box_w = 78 * mm
+                    box_h = 18 * mm
+                    box_x = page_w - box_w - 10 * mm
+                    box_y = page_h - box_h - 8 * mm
+                    c.setFillColor(colors.Color(0.95, 0.97, 1.0, alpha=0.92))
+                    c.setStrokeColor(ROSPIN_NAVY)
+                    c.setLineWidth(0.8)
+                    c.roundRect(box_x, box_y, box_w, box_h, 3, fill=1, stroke=1)
+                    c.setFillColor(ROSPIN_NAVY)
+                    c.setFont(bold, 8)
+                    c.drawString(
+                        box_x + 4 * mm,
+                        box_y + 12.5 * mm,
+                        f"Nr. registru: {reg_no}  |  Data: {issue_date}",
+                    )
+                    c.setFont(regular, 7.5)
+                    c.drawString(box_x + 4 * mm, box_y + 7.5 * mm, f"Voluntar: {v['name'][:36]}")
+                    c.drawString(
+                        box_x + 4 * mm,
+                        box_y + 3 * mm,
+                        f"ROSPIN {doc_type.value} · Șablon personalizat v{version}",
+                    )
 
             c.showPage()
     finally:
@@ -982,7 +1534,6 @@ def ensure_default_templates(
     now = utcnow().isoformat()
     t_dir = templates_dir()
     ctx = blank_context()
-    ctx["issue_date"] = date.today().isoformat()
 
     for spec in specs:
         existing = db.execute(

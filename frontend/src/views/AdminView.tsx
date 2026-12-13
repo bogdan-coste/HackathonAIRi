@@ -329,6 +329,14 @@ export function AdminView() {
     templates.reload()
   }
 
+  function startReplace(type: DocumentType) {
+    setDocType(type)
+    document
+      .getElementById('admin-upload')
+      ?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+    fileRef.current?.click()
+  }
+
   async function previewTemplate(template: DocumentTemplatePublic) {
     if (!token) return
     setPreviewingId(template.id)
@@ -511,13 +519,24 @@ export function AdminView() {
                           {type}
                         </span>
                       </div>
-                      {latest ? (
-                        <Pill tone={latest.isActive ? 'live' : 'idle'}>
-                          v{latest.version}
-                        </Pill>
-                      ) : (
-                        <Pill tone="idle">{t('tpl_missing_state')}</Pill>
-                      )}
+                      <div className="flex flex-wrap items-center gap-2">
+                        {latest ? (
+                          <Pill tone={latest.isActive ? 'live' : 'idle'}>
+                            v{latest.version}
+                          </Pill>
+                        ) : (
+                          <Pill tone="idle">{t('tpl_missing_state')}</Pill>
+                        )}
+                        <Button
+                          size="sm"
+                          variant="ghost"
+                          icon={<FileUp className="size-3.5" aria-hidden="true" />}
+                          aria-controls="admin-upload"
+                          onClick={() => startReplace(type)}
+                        >
+                          {t('replace_tpl')}
+                        </Button>
+                      </div>
                     </div>
 
                     {rows.length === 0 ? (

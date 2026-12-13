@@ -5,7 +5,7 @@
  * activity report — each showing the state of the volunteer's latest copy, the
  * template behind it, one-click PDF generation, download, and signed-scan
  * upload. The contract stays with the volunteer coordinator, so its card is a
- * read-only status plate.
+ * read-only status plate — except that admins can replace its template.
  */
 
 import { useMemo, useRef, useState } from 'react'
@@ -15,6 +15,7 @@ import {
   ExternalLink,
   FileCheck,
   FileText,
+  FileUp,
   Rows3,
   ShieldCheck,
   Upload,
@@ -71,12 +72,14 @@ const SELF_SERVICE: ReadonlySet<DocumentType> = new Set<DocumentType>([
 
 export function MyDocumentsView() {
   const { t, lang } = useLang()
-  const { token, user, isStaff } = useSession()
+  const { token, user, isStaff, isAdmin } = useSession()
   const toast = useToast()
 
   const [busyType, setBusyType] = useState<DocumentType | null>(null)
+  const [replacingTemplate, setReplacingTemplate] = useState(false)
   const [cardError, setCardError] = useState<Record<string, string>>({})
   const fileInputs = useRef<Record<number, HTMLInputElement | null>>({})
+  const templateInputRef = useRef<HTMLInputElement | null>(null)
 
   const docsQuery = useResource<GeneratedDocumentPublic[]>(
     () => documents.list(token ?? ''),
@@ -189,6 +192,25 @@ export function MyDocumentsView() {
 
   const totalHours = hoursQuery.data?.totalHours ?? 0
 
+  const replaceContractTemplate = async (file: File) => {
+    if (!token) return
+    setCardError((current) => ({ ...current, CONTRACT: '' }))
+    setReplacingTemplate(true)
+    try {
+      const created = await documents.uploadTemplate(token, 'CONTRACT', file, {})
+      toast.success(t('upload_ok', { version: created.version }))
+      fire('upload')
+      templatesQuery.reload()
+    } catch (error) {
+      setCardError((current) => ({
+        ...current,
+        CONTRACT: errorMessage(error),
+      }))
+    } finally {
+      setReplacingTemplate(false)
+    }
+  }
+
   return (
     <div className="flex flex-col gap-5">
       <header className="flex flex-wrap items-end justify-between gap-4">
@@ -219,6 +241,20 @@ export function MyDocumentsView() {
       {docsQuery.error ? <ErrorNote message={docsQuery.error} /> : null}
       {docsQuery.loading && docs.length === 0 ? (
         <Spinner label={t('loading')} />
+      ) : null}
+
+      {isAdmin ? (
+        <input
+          ref={templateInputRef}
+          type="file"
+          accept="application/pdf"
+          className="sr-only"
+          onChange={(event) => {
+            const file = event.target.files?.[0]
+            event.target.value = ''
+            if (file) void replaceContractTemplate(file)
+          }}
+        />
       ) : null}
 
       <ul className="grid gap-3 md:grid-cols-2">
@@ -342,6 +378,19 @@ export function MyDocumentsView() {
                         {t('doc_card_upload_signed')}
                       </Button>
                     </>
+                  ) : null}
+
+                  {docType === 'CONTRACT' && isAdmin ? (
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      loading={replacingTemplate}
+                      disabled={replacingTemplate}
+                      icon={<FileUp className="size-3.5" aria-hidden="true" />}
+                      onClick={() => templateInputRef.current?.click()}
+                    >
+                      {t('doc_card_replace_template')}
+                    </Button>
                   ) : null}
 
                   {template ? (

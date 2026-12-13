@@ -1,23 +1,3 @@
-"""LangGraph wiring for the chat agent.
-
-The graph has three steps:
-
-``identify``  resolves the bearer token with
-              :func:`hackathon.find_user.find_user_by_token`. The resolved user
-              id is kept in a per-request closure used only by the tools; the
-              graph state receives just a coarse ``status``. Without a
-              valid token the assistant answers naturally and no tools are
-              bound.
-``assistant`` calls the chat model and either produces an answer or requests
-              tool calls.
-``tools``     executes the status-only account tools through LangGraph's
-              ``ToolNode`` and returns to ``assistant`` until it produces a
-              final answer.
-
-The model never receives the user id or account records — only statuses such
-as ``authenticated``, ``found``, or ``empty``.
-"""
-
 from __future__ import annotations
 
 import sqlite3
@@ -98,11 +78,7 @@ def build_agent_graph(
 
 
 def run_chat_agent(token: str | None, messages: Sequence[Message]) -> str:
-    """Run the agent and return the final assistant text.
 
-    Without an API key the existing regex fallback answers instead, so the chat
-    endpoint keeps working during local development.
-    """
     if active_provider() is None:
         return _fallback_reply(messages)
 
