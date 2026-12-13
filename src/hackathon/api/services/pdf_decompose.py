@@ -352,13 +352,33 @@ def _clean_blank_text(text: str) -> str:
     return " ".join(text.split()).strip(" ·-/")
 
 
+_STATIC_COLON_PREFIXES = frozenset(
+    {
+        "organizația gazdă",
+        "organizatia gazda",
+        "filiale",
+        "notă",
+        "nota",
+        "atenție",
+        "atentie",
+        "art.",
+    }
+)
+
+
 def _label_prefix(text: str) -> str | None:
-    """Turn ``'Data: 2026-12-12'`` into ``'Data:'``; ignore pure values."""
+    """Turn ``'Data: 2026-12-12'`` into ``'Data:'``; ignore static prose and pure values."""
     prefix, separator, rest = text.partition(":")
     if not separator or not rest.strip() or "//" in text:
         return None
-    label = f"{prefix.strip()}:"
-    if len(label) > 70 or not any(character.isalpha() for character in label):
+    clean_prefix = prefix.strip()
+    if clean_prefix.lower() in _STATIC_COLON_PREFIXES:
+        return None
+    # Long text after ':' is almost always static legal prose, not a filled field value.
+    if len(rest.strip()) > 50:
+        return None
+    label = f"{clean_prefix}:"
+    if len(label) > 40 or not any(character.isalpha() for character in label):
         return None
     return label
 

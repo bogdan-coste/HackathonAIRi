@@ -1,8 +1,7 @@
-/** The authenticated workspace: rail, mission bar, panel, comms drawer. */
+/** The authenticated workspace: rail, mission bar, panel. */
 
 import { useMemo, useState } from 'react'
 
-import { ChatDrawer } from '../components/ChatDrawer'
 import { NavRail, NavStrip } from '../components/NavRail'
 import { TopBar } from '../components/TopBar'
 import { visibleNav } from '../components/nav-items'
@@ -10,11 +9,8 @@ import type { NavKey } from '../components/nav-items'
 import { useSession } from '../state/session'
 import { useLang } from '../state/lang'
 import { AdminView } from './AdminView'
-import { CoursesView } from './CoursesView'
 import { EventsView } from './EventsView'
-import { ExpensesView } from './ExpensesView'
 import { MyDocumentsView } from './MyDocumentsView'
-import { NewsView } from './NewsView'
 import { StaffView } from './StaffView'
 
 export function Workspace() {
@@ -28,7 +24,7 @@ export function Workspace() {
     if (requested && items.some((item) => item.key === requested)) {
       return requested
     }
-    return items[0]?.key ?? 'news'
+    return items[0]?.key ?? 'docs'
   }, [items, requested])
 
   const panel = (() => {
@@ -37,14 +33,8 @@ export function Workspace() {
         return <MyDocumentsView />
       case 'staff':
         return <StaffView />
-      case 'expenses':
-        return <ExpensesView />
       case 'events':
         return <EventsView />
-      case 'courses':
-        return <CoursesView />
-      case 'news':
-        return <NewsView />
       case 'admin':
         return <AdminView />
       default:
@@ -73,7 +63,6 @@ export function Workspace() {
         </main>
       </div>
 
-      <ChatDrawer />
       <span className="sr-only">{t('app_suffix')}</span>
     </div>
   )

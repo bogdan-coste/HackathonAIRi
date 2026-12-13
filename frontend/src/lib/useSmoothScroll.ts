@@ -24,6 +24,26 @@ export function useSmoothScroll(enabled = true): void {
       smoothWheel: true,
       wheelMultiplier: 1,
       touchMultiplier: 1.6,
+      prevent: (node) => {
+        if (node === document.body || node === document.documentElement) {
+          return false
+        }
+        if (
+          node.hasAttribute('data-lenis-prevent') ||
+          node.getAttribute('role') === 'dialog'
+        ) {
+          return true
+        }
+        const style = window.getComputedStyle(node)
+        const overflowY = style.overflowY
+        if (
+          (overflowY === 'auto' || overflowY === 'scroll') &&
+          node.scrollHeight > node.clientHeight
+        ) {
+          return true
+        }
+        return false
+      },
     })
 
     const onScroll = () => ScrollTrigger.update()

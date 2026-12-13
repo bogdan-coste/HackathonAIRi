@@ -9,30 +9,21 @@
 import type {
   AuditLogPublic,
   Branch,
-  ChatResponse,
-  ChatStatusResponse,
-  ChatTurn,
-  CourseCompleteResult,
-  CoursePublic,
   DemoUserPublic,
   DocumentSearchResult,
   DocumentTemplatePublic,
   DocumentType,
   EventCheckinResult,
   EventPublic,
-  ExpensePublic,
   GenerateDocumentRequest,
   GeneratedDocumentPublic,
   MetaConfigResponse,
-  NewsPublic,
   OnboardingLinkPublic,
   ParentalConsentPublic,
   PointsBalance,
   PolicySettingPublic,
   Role,
   SignupRequest,
-  SpaceQuiz,
-  SpaceQuizResult,
   TokenResponse,
   UserPointsResponse,
   UserPublic,
@@ -416,26 +407,6 @@ export const documents = {
  * ------------------------------------------------------------------ */
 
 export const platform = {
-  expenses: (token: string) =>
-    request<ExpensePublic[]>('GET', '/platform/expenses', { token }),
-  createExpense: (
-    token: string,
-    payload: {
-      amount: number
-      description: string
-      iban: string
-      branch: Branch | null
-    },
-  ) => request<ExpensePublic>('POST', '/platform/expenses', { token, json: payload }),
-  decideExpense: (
-    token: string,
-    claimId: number,
-    action: 'approve' | 'reject' | 'pay',
-  ) =>
-    request<ExpensePublic>('PATCH', `/platform/expenses/${claimId}/${action}`, {
-      token,
-    }),
-
   events: (token: string) =>
     request<EventPublic[]>('GET', '/platform/events', { token }),
   createEvent: (
@@ -446,47 +417,6 @@ export const platform = {
     request<EventCheckinResult>('POST', '/platform/events/checkin', {
       token,
       json: { qrCode, userId },
-    }),
-
-  courses: (token: string) =>
-    request<CoursePublic[]>('GET', '/platform/courses', { token }),
-  createCourse: (
-    token: string,
-    payload: { title: string; description: string; branch: Branch | null },
-  ) => request<CoursePublic>('POST', '/platform/courses', { token, json: payload }),
-  completeCourse: (token: string, courseId: number) =>
-    request<CourseCompleteResult>(
-      'POST',
-      `/platform/courses/${courseId}/complete`,
-      { token },
-    ),
-  assignCourseRole: (
-    token: string,
-    courseId: number,
-    userId: number,
-    courseRole: 'INSTRUCTOR' | 'STUDENT',
-  ) =>
-    request<unknown>('POST', `/platform/courses/${courseId}/roles`, {
-      token,
-      json: { userId, courseRole },
-    }),
-
-  quizzes: (token: string) =>
-    request<SpaceQuiz[]>('GET', '/platform/games/space-quiz', { token }),
-  answerQuiz: (token: string, quizId: string, answer: string) =>
-    request<SpaceQuizResult>('POST', '/platform/games/space-quiz', {
-      token,
-      json: { quizId, answer },
-    }),
-
-  news: (token: string) =>
-    request<NewsPublic[]>('GET', '/platform/news', { token }),
-  createNews: (token: string, payload: { title: string; body: string }) =>
-    request<NewsPublic>('POST', '/platform/news', { token, json: payload }),
-  setNewsStatus: (token: string, articleId: number, status: string) =>
-    request<NewsPublic>('PATCH', `/platform/news/${articleId}/status`, {
-      token,
-      json: { status },
     }),
 
   pointsBalance: (token: string) =>
@@ -515,15 +445,4 @@ export const admin = {
     }),
   removeRole: (token: string, userId: number, roleId: number) =>
     request<void>('DELETE', `/admin/users/${userId}/roles/${roleId}`, { token }),
-}
-
-/* ------------------------------------------------------------------ *
- * Chat
- * ------------------------------------------------------------------ */
-
-export const chat = {
-  send: (token: string, messages: ChatTurn[]) =>
-    request<ChatResponse>('POST', '/chat', { token, json: { messages } }),
-  status: (token: string) =>
-    request<ChatStatusResponse>('GET', '/chat/status', { token }),
 }

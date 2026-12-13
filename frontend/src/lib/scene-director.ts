@@ -12,7 +12,7 @@
 
 export type SceneMode = 'auth' | 'workspace' | 'onboarding'
 
-export type PulseKind = 'chat' | 'generate' | 'upload' | 'download'
+export type PulseKind = 'generate' | 'upload' | 'download'
 
 interface DirectorSnapshot {
   mode: SceneMode
@@ -76,7 +76,7 @@ export const sceneChannels = {
   dim: 0,
   /** `performance.now()` of the most recent pulse, or -1. */
   lastPulseAt: -1,
-  lastPulseKind: 'chat' as PulseKind,
+  lastPulseKind: 'generate' as PulseKind,
   /** `performance.now()` of the last launch boost, or -1. */
   lastBoostAt: -1,
 

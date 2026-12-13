@@ -8,7 +8,7 @@
  * read-only status plate.
  */
 
-import { useMemo, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import {
   BadgeCheck,
   Download,
@@ -69,18 +69,26 @@ const SELF_SERVICE: ReadonlySet<DocumentType> = new Set<DocumentType>([
   'RAPORT_ACTIVITATE',
 ])
 
+const DOCS_PAGE_SIZE = 10
+
 export function MyDocumentsView() {
   const { t, lang } = useLang()
-  const { token, user, isStaff } = useSession()
+  const { token, user } = useSession()
   const toast = useToast()
 
   const [busyType, setBusyType] = useState<DocumentType | null>(null)
   const [cardError, setCardError] = useState<Record<string, string>>({})
+  const [visibleCount, setVisibleCount] = useState(DOCS_PAGE_SIZE)
   const fileInputs = useRef<Record<number, HTMLInputElement | null>>({})
+  const docsScrollRef = useRef<HTMLDivElement>(null)
+  const docsSentinelRef = useRef<HTMLDivElement>(null)
 
   const docsQuery = useResource<GeneratedDocumentPublic[]>(
-    () => documents.list(token ?? ''),
-    `my-docs:${token}:${isStaff}`,
+    () =>
+      user
+        ? documents.list(token ?? '', { userId: user.id })
+        : Promise.resolve([]),
+    `my-docs:${token}:${user?.id ?? 0}`,
   )
 
   const hoursQuery = useResource(
@@ -94,6 +102,31 @@ export function MyDocumentsView() {
   )
 
   const docs = useMemo(() => docsQuery.data ?? [], [docsQuery.data])
+  const visibleDocs = useMemo(
+    () => docs.slice(0, visibleCount),
+    [docs, visibleCount],
+  )
+  const hasMoreDocs = visibleCount < docs.length
+
+  useEffect(() => {
+    if (!hasMoreDocs) return
+    const root = docsScrollRef.current
+    const sentinel = docsSentinelRef.current
+    if (!root || !sentinel) return
+
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((entry) => entry.isIntersecting)) {
+          setVisibleCount((current) =>
+            Math.min(current + DOCS_PAGE_SIZE, docs.length),
+          )
+        }
+      },
+      { root, rootMargin: '120px' },
+    )
+    observer.observe(sentinel)
+    return () => observer.disconnect()
+  }, [hasMoreDocs, docs.length, visibleDocs.length])
 
   /** Latest document per type. */
   const latestByType = useMemo(() => {
@@ -385,36 +418,50 @@ export function MyDocumentsView() {
             icon={<FileText className="size-5" aria-hidden="true" />}
           />
         ) : (
-          <ul className="flex flex-col gap-2">
-            {docs.map((doc) => (
-              <li
-                key={doc.id}
-                className="flex flex-wrap items-center gap-3 rounded-[12px] border border-white/8 bg-white/[0.02] px-3.5 py-3"
-              >
-                <div className="min-w-0 flex-1">
-                  <p className="truncate text-[0.84rem] text-ink">
-                    {docLabel(doc.docType, lang)}
-                  </p>
-                  <p className="mt-0.5 truncate font-mono text-[0.62rem] text-ink-3">
-                    {doc.registryNumber} · v{doc.templateVersion} ·{' '}
-                    {formatDate(doc.createdAt, lang)} ·{' '}
-                    {doc.sha256Hash.slice(0, 12)}…
-                  </p>
-                </div>
-                <Pill tone={statusTone(doc.status)}>
-                  {statusLabel(doc.status, lang)}
-                </Pill>
-                <Button
-                  size="sm"
-                  variant="secondary"
-                  icon={<Download className="size-3.5" aria-hidden="true" />}
-                  onClick={() => void download(doc)}
+          <div
+            ref={docsScrollRef}
+            data-lenis-prevent
+            className="max-h-[32rem] overflow-y-auto overscroll-contain rounded-[12px] border border-white/8 bg-white/[0.015] p-2.5"
+          >
+            <ul className="flex flex-col gap-2">
+              {visibleDocs.map((doc) => (
+                <li
+                  key={doc.id}
+                  className="flex flex-wrap items-center gap-3 rounded-[12px] border border-white/8 bg-white/[0.02] px-3.5 py-3"
                 >
-                  {t('download_pdf')}
-                </Button>
-              </li>
-            ))}
-          </ul>
+                  <div className="min-w-0 flex-1">
+                    <p className="truncate text-[0.84rem] text-ink">
+                      {docLabel(doc.docType, lang)}
+                    </p>
+                    <p className="mt-0.5 truncate font-mono text-[0.62rem] text-ink-3">
+                      {doc.registryNumber} · v{doc.templateVersion} ·{' '}
+                      {formatDate(doc.createdAt, lang)} ·{' '}
+                      {doc.sha256Hash.slice(0, 12)}…
+                    </p>
+                  </div>
+                  <Pill tone={statusTone(doc.status)}>
+                    {statusLabel(doc.status, lang)}
+                  </Pill>
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    icon={<Download className="size-3.5" aria-hidden="true" />}
+                    onClick={() => void download(doc)}
+                  >
+                    {t('download_pdf')}
+                  </Button>
+                </li>
+              ))}
+            </ul>
+            {hasMoreDocs ? (
+              <div
+                ref={docsSentinelRef}
+                className="flex items-center justify-center py-2"
+              >
+                <Spinner label={t('loading')} />
+              </div>
+            ) : null}
+          </div>
         )}
       </Panel>
     </div>

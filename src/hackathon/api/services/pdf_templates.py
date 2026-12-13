@@ -768,6 +768,243 @@ def render_bundled_standard_pdf(
     return buffer.getvalue()
 
 
+def _normalize_label(text: str) -> str:
+    """Normalize a PDF label span for diacritic- and case-insensitive matching."""
+    import unicodedata
+
+    cleaned = " ".join(text.replace("\xa0", " ").replace("\xad", "-").split())
+    decomposed = unicodedata.normalize("NFKD", cleaned)
+    ascii_only = "".join(ch for ch in decomposed if not unicodedata.combining(ch))
+    return ascii_only.strip(" :·-").lower()
+
+
+def _build_custom_field_values(doc_type: DocumentType, ctx: dict[str, Any]) -> list[tuple[str, str]]:
+    """Ordered (label_prefix, value) pairs for in-place custom PDF template filling."""
+    v = ctx["volunteer"]
+    issue_date = str(ctx["issue_date"])
+    period = f"{ctx.get('period_start') or issue_date} – {ctx.get('period_end') or issue_date}"
+    activities = (
+        str(ctx.get("activities_summary") or "").strip()
+        or "Activități educaționale, ateliere STEM/spațiale și organizare evenimente ROSPIN"
+    )
+    competencies = (
+        str(ctx.get("competencies") or "").strip()
+        or "Comunicare, lucru în echipă, management de proiecte educaționale spațiale."
+    )
+    health = str(
+        ctx.get("health_requirements")
+        or "Apt din punct de vedere medical pentru activități educaționale și organizatorice."
+    )
+    sep = " " if competencies.endswith((".", ";")) else "; "
+    competencies_and_health = (
+        f"{competencies}{sep}{health}" if health.lower() not in competencies.lower() else competencies
+    )
+    coordinator = str(ctx.get("coordinator_name") or "Coordonator Voluntari ROSPIN")
+    branch_raw = str(v.get("branch") or "Toate filialele")
+    branch_rospin = f"ROSPIN {v['branch']}" if v.get("branch") else "ROSPIN"
+    email_phone = f"{v['email']} · {v['phone']}" if v.get("phone") else str(v["email"])
+    responsibilities = (
+        "Participare activă, raportarea orelor lucrate, respectarea termenelor și a codului de conduită."
+    )
+    hours_text = f"{ctx.get('total_hours', 0)} ore"
+    parent_text = ""
+    if ctx.get("parent"):
+        p = ctx["parent"]
+        parent_text = f"{p['parentName']} ({p.get('parentContact') or 'acord înregistrat'})"
+
+    # More specific prefixes must come before shorter prefixes (e.g. 'filiala / departament' before 'filiala').
+    return [
+        ("nume si prenume", str(v["name"])),
+        ("nume complet", str(v["name"])),
+        ("cnp", str(v["cnp"])),
+        ("act de identitate", str(v["id_document"])),
+        ("adresa de domiciliu", str(v["address"])),
+        ("adresa", str(v["address"])),
+        ("data nasterii", str(v.get("birthDate") or "—")),
+        ("email / telefon", email_phone),
+        ("email", str(v["email"])),
+        ("telefon", str(v.get("phone") or "—")),
+        ("filiala / departament", branch_raw),
+        ("filiala", branch_rospin),
+        ("activitati principale", activities),
+        ("activitati atribuite", activities),
+        ("perioada de desfasurare", period),
+        ("perioada", period),
+        ("coordonator desemnat", coordinator),
+        ("coordonator direct", coordinator),
+        ("competente si stare de sanatate", competencies_and_health),
+        ("competente urmarite", competencies),
+        ("competente", competencies),
+        ("responsabilitati", responsibilities),
+        ("numar total de ore", hours_text),
+        ("total ore", hours_text),
+        ("ore de voluntariat", hours_text),
+        ("parinte", parent_text or "—"),
+        ("tutore", parent_text or "—"),
+        ("contract referinta", f"{ctx.get('contract_number', '—')} / {ctx.get('contract_date', '—')}"),
+    ]
+
+
+def _fill_custom_template_in_place(
+    template_pdf_path: Path,
+    doc_type: DocumentType,
+    ctx: dict[str, Any],
+) -> tuple[bytes, int]:
+    """Fill recognized label fields directly inside a vector/blanked custom PDF using PyMuPDF."""
+    import pymupdf
+
+    from .pdf_decompose import _font_files
+
+    font_paths = _font_files()
+    reg_font_file = font_paths.get("regular")
+    bold_font_file = font_paths.get("bold") or reg_font_file
+
+    field_rules = _build_custom_field_values(doc_type, ctx)
+    v = ctx["volunteer"]
+    reg_no = str(ctx["registry_number"])
+    issue_date = str(ctx["issue_date"])
+    coordinator = str(ctx.get("coordinator_name") or "Coordonator Voluntari ROSPIN")
+
+    doc = pymupdf.open(str(template_pdf_path))
+    filled_count = 0
+    try:
+        for page in doc:
+            reg_name = "rospin_reg" if reg_font_file else "helv"
+            bold_name = "rospin_bold" if bold_font_file else "hebo"
+            if reg_font_file:
+                page.insert_font(fontname=reg_name, fontfile=reg_font_file)
+            if bold_font_file:
+                page.insert_font(fontname=bold_name, fontfile=bold_font_file)
+
+            page_w = float(page.rect.width)
+            spans: list[dict[str, Any]] = []
+            for block in page.get_text("dict").get("blocks", []):
+                for line in block.get("lines", []):
+                    for span in line.get("spans", []):
+                        txt = str(span.get("text") or "").strip()
+                        if txt:
+                            spans.append(span)
+
+            # Determine a consistent value-column x start for table rows on this page.
+            table_label_spans: list[tuple[dict[str, Any], str]] = []
+            for span in spans:
+                norm = _normalize_label(str(span.get("text") or ""))
+                if not norm:
+                    continue
+                x0 = float(span["bbox"][0])
+                # Table labels live in the left half of the page and are short labels.
+                if x0 < page_w * 0.35 and len(norm) <= 45:
+                    for prefix, value in field_rules:
+                        if norm == prefix or norm.startswith((prefix + " ", prefix + "(")):
+                            table_label_spans.append((span, value))
+                            break
+
+            if table_label_spans:
+                max_label_x1 = max(float(sp["bbox"][2]) for sp, _ in table_label_spans)
+                value_x = min(max(max_label_x1 + 14.0, page_w * 0.41), page_w * 0.50)
+                right_margin = page_w - 46.0
+
+                for idx, (span, value) in enumerate(table_label_spans):
+                    _, y0, _, y1 = [float(c) for c in span["bbox"]]
+                    # Compute available vertical space until the next label row (or default 24pt)
+                    next_y0 = None
+                    for other_sp, _ in table_label_spans:
+                        oy0 = float(other_sp["bbox"][1])
+                        if oy0 > y1 + 2.0 and (next_y0 is None or oy0 < next_y0):
+                            next_y0 = oy0
+                    row_h = min(max((next_y0 - y0 - 4.0) if next_y0 else 28.0, 16.0), 48.0)
+                    rect = pymupdf.Rect(value_x, y0 - 2.0, right_margin, y0 + row_h)
+                    page.insert_textbox(
+                        rect,
+                        value,
+                        fontsize=9.0,
+                        fontname=reg_name,
+                        color=(0.11, 0.14, 0.22),
+                        align=pymupdf.TEXT_ALIGN_LEFT,
+                    )
+                    filled_count += 1
+
+            # Fill signature box: 'Coordonator:' and 'VOLUNTAR' name
+            for span in spans:
+                raw_txt = str(span.get("text") or "")
+                norm = _normalize_label(raw_txt)
+                x0, y0, x1, y1 = [float(c) for c in span["bbox"]]
+
+                if norm == "coordonator" and raw_txt.strip().endswith(":"):
+                    page.insert_text(
+                        pymupdf.Point(x1 + 4.0, y1 - 1.5),
+                        coordinator,
+                        fontsize=float(span.get("size") or 8.5),
+                        fontname=reg_name,
+                        color=(0.25, 0.30, 0.38),
+                    )
+                    filled_count += 1
+
+                elif norm == "voluntar" and x0 > page_w * 0.45:
+                    # Cover any leftover placeholder name (e.g. 'Ana Popescu') between VOLUNTAR and Semnătură
+                    cover = pymupdf.Rect(x0 - 2.0, y1 + 1.0, page_w - 50.0, y1 + 22.0)
+                    page.draw_rect(cover, color=None, fill=(1.0, 1.0, 1.0))
+                    page.insert_text(
+                        pymupdf.Point(x0, y1 + 14.0),
+                        str(v["name"]),
+                        fontsize=11.0,
+                        fontname=bold_name,
+                        color=(0.07, 0.13, 0.25),
+                    )
+                    filled_count += 1
+
+                elif "nr. registru" in norm and raw_txt.strip().lower().endswith("registru"):
+                    page.insert_text(
+                        pymupdf.Point(x1 + 3.0, y1 - 1.0),
+                        reg_no,
+                        fontsize=float(span.get("size") or 7.5),
+                        fontname=reg_name,
+                        color=(0.45, 0.48, 0.55),
+                    )
+                    filled_count += 1
+
+            # Stamp crisp NR. REGISTRU / DATA inside the top-right header badge if it's blank
+            has_reg_in_header = any(
+                float(sp["bbox"][1]) < 95.0 and float(sp["bbox"][0]) > page_w * 0.55
+                for sp in spans
+            )
+            if filled_count >= 3 and not has_reg_in_header:
+                # Place in the dark-blue top-right badge area
+                badge_x = page_w - 186.0
+                page.insert_text(
+                    pymupdf.Point(badge_x + 12.0, 49.0),
+                    "NR. REGISTRU",
+                    fontsize=7.0,
+                    fontname=reg_name,
+                    color=(0.68, 0.76, 0.88),
+                )
+                page.insert_text(
+                    pymupdf.Point(badge_x + 76.0, 49.0),
+                    reg_no,
+                    fontsize=10.0,
+                    fontname=bold_name,
+                    color=(1.0, 1.0, 1.0),
+                )
+                page.insert_text(
+                    pymupdf.Point(badge_x + 12.0, 68.0),
+                    "DATA",
+                    fontsize=7.0,
+                    fontname=reg_name,
+                    color=(0.68, 0.76, 0.88),
+                )
+                page.insert_text(
+                    pymupdf.Point(badge_x + 76.0, 68.0),
+                    issue_date,
+                    fontsize=10.0,
+                    fontname=bold_name,
+                    color=(1.0, 1.0, 1.0),
+                )
+
+        return doc.tobytes(deflate=True), filled_count
+    finally:
+        doc.close()
+
+
 def render_custom_template_pdf(
     template_pdf_path: Path,
     doc_type: DocumentType,
@@ -775,10 +1012,20 @@ def render_custom_template_pdf(
 ) -> bytes:
     """Fill an admin-uploaded custom PDF layout with user data and registry metadata.
 
-    Renders every page of the admin's uploaded PDF as the exact layout background
-    (stamping registry number, date, and volunteer name on page 1) and appends a
-    clean filled-data annex page with all user fields and logged hours.
+    When the uploaded template contains recognizable form labels, fills every
+    field directly in-place on the crisp vector PDF pages. For arbitrary custom
+    artwork/scanned layouts without recognizable labels, stamps registry metadata
+    on page 1 and appends a clean filled-data summary page.
     """
+    try:
+        in_place_bytes, filled_count = _fill_custom_template_in_place(
+            template_pdf_path, doc_type, ctx
+        )
+        if filled_count >= 3:
+            return in_place_bytes
+    except (OSError, RuntimeError, ValueError):
+        pass
+
     import pypdfium2 as pdfium
 
     regular, bold = _ensure_fonts()

@@ -170,64 +170,6 @@ CREATE TABLE IF NOT EXISTS "VolunteerOnboardingToken" (
     createdAt   TEXT NOT NULL
 );
 
-CREATE TABLE IF NOT EXISTS "ExpenseClaim" (
-    id          INTEGER PRIMARY KEY AUTOINCREMENT,
-    userId      INTEGER NOT NULL REFERENCES "User"(id) ON DELETE CASCADE,
-    branch      TEXT CHECK (
-                    branch IS NULL OR branch IN (
-                        'BUCURESTI', 'CLUJ_NAPOCA', 'TIMISOARA',
-                        'PITESTI', 'BUZAU'
-                    )
-                ),
-    amount      REAL NOT NULL CHECK (amount > 0),
-    description TEXT NOT NULL,
-    iban        TEXT NOT NULL,
-    status      TEXT NOT NULL DEFAULT 'SUBMITTED' CHECK (
-                    status IN ('SUBMITTED', 'APPROVED', 'PAID', 'REJECTED')
-                ),
-    approvedBy  INTEGER REFERENCES "User"(id) ON DELETE SET NULL,
-    paidBy      INTEGER REFERENCES "User"(id) ON DELETE SET NULL,
-    createdAt   TEXT NOT NULL,
-    updatedAt   TEXT NOT NULL
-);
-
-CREATE TABLE IF NOT EXISTS "Course" (
-    id          INTEGER PRIMARY KEY AUTOINCREMENT,
-    title       TEXT NOT NULL,
-    description TEXT NOT NULL DEFAULT '',
-    branch      TEXT CHECK (
-                    branch IS NULL OR branch IN (
-                        'BUCURESTI', 'CLUJ_NAPOCA', 'TIMISOARA',
-                        'PITESTI', 'BUZAU'
-                    )
-                ),
-    createdBy   INTEGER REFERENCES "User"(id) ON DELETE SET NULL,
-    createdAt   TEXT NOT NULL
-);
-
-CREATE TABLE IF NOT EXISTS "CourseRole" (
-    id          INTEGER PRIMARY KEY AUTOINCREMENT,
-    courseId    INTEGER NOT NULL REFERENCES "Course"(id) ON DELETE CASCADE,
-    userId      INTEGER NOT NULL REFERENCES "User"(id) ON DELETE CASCADE,
-    courseRole  TEXT NOT NULL CHECK (courseRole IN ('INSTRUCTOR', 'STUDENT')),
-    assignedBy  INTEGER REFERENCES "User"(id) ON DELETE SET NULL,
-    createdAt   TEXT NOT NULL,
-    UNIQUE (courseId, userId)
-);
-
-CREATE TABLE IF NOT EXISTS "NewsArticle" (
-    id          INTEGER PRIMARY KEY AUTOINCREMENT,
-    title       TEXT NOT NULL,
-    body        TEXT NOT NULL,
-    status      TEXT NOT NULL DEFAULT 'DRAFT' CHECK (
-                    status IN ('DRAFT', 'REVIEW', 'PUBLISHED')
-                ),
-    authorId    INTEGER REFERENCES "User"(id) ON DELETE SET NULL,
-    reviewedBy  INTEGER REFERENCES "User"(id) ON DELETE SET NULL,
-    publishedAt TEXT,
-    createdAt   TEXT NOT NULL
-);
-
 CREATE TABLE IF NOT EXISTS "Event" (
     id          INTEGER PRIMARY KEY AUTOINCREMENT,
     title       TEXT NOT NULL,

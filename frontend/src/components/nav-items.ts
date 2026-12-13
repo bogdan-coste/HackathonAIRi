@@ -3,25 +3,15 @@
 import {
   CalendarDays,
   FileText,
-  GraduationCap,
-  Newspaper,
   Settings,
   Users,
-  Wallet,
 } from 'lucide-react'
 import type { LucideIcon } from 'lucide-react'
 
 import type { MessageKey } from '../lib/i18n'
 import type { Role } from '../lib/types'
 
-export type NavKey =
-  | 'docs'
-  | 'staff'
-  | 'expenses'
-  | 'events'
-  | 'courses'
-  | 'news'
-  | 'admin'
+export type NavKey = 'docs' | 'staff' | 'events' | 'admin'
 
 export interface NavItem {
   key: NavKey
@@ -49,12 +39,6 @@ export const NAV_ITEMS: NavItem[] = [
     roles: ['ADMIN', 'RESPONSABIL_VOLUNTARI', 'COORDONATOR_FILIALA'],
   },
   {
-    key: 'expenses',
-    labelKey: 'nav_expenses',
-    icon: Wallet,
-    roles: ['VOLUNTAR', 'COORDONATOR_FILIALA', 'FINANCIAR', 'ADMIN'],
-  },
-  {
     key: 'events',
     labelKey: 'nav_events',
     icon: CalendarDays,
@@ -65,18 +49,6 @@ export const NAV_ITEMS: NavItem[] = [
       'VOLUNTAR',
       'ADMIN',
     ],
-  },
-  {
-    key: 'courses',
-    labelKey: 'nav_courses',
-    icon: GraduationCap,
-    roles: ['EDITOR_CURS', 'PARTICIPANT', 'VOLUNTAR', 'ADMIN'],
-  },
-  {
-    key: 'news',
-    labelKey: 'nav_news',
-    icon: Newspaper,
-    roles: [],
   },
   {
     key: 'admin',

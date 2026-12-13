@@ -135,7 +135,10 @@ export function AuthCard({ onCreateAccount }: { onCreateAccount: () => void }) {
             ) : null}
 
             {demoUsers.length > 0 ? (
-              <ul className="flex max-h-[12.5rem] flex-col gap-1.5 overflow-y-auto pr-1">
+              <ul
+                data-lenis-prevent
+                className="flex max-h-[12.5rem] flex-col gap-1.5 overflow-y-auto overscroll-contain pr-1"
+              >
                 {demoUsers.map((user) => {
                   const active = user.username === activeUsername
                   return (

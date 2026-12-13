@@ -370,14 +370,10 @@ class Tema1AcceptanceTests(unittest.TestCase):
             404,
         )
 
-    def test_coordinators_and_all_nine_roles(self) -> None:
+    def test_coordinators_and_events(self) -> None:
         _, admin_h = self._login_demo("admin")
         _, coord_h = self._login_demo("coordonator.cluj")
-        _, fin_h = self._login_demo("financiar")
-        _, ed_curs_h = self._login_demo("editor.curs")
-        _, ed_stiri_h = self._login_demo("editor.stiri")
         _, staff_ev_h = self._login_demo("staff.eveniment")
-        _, vol_h = self._login_demo("voluntar")
         part_u, part_h = self._login_demo("participant")
 
         # 1. Searchable paginated coordinators list (only coordinator/staff roles)
@@ -391,82 +387,7 @@ class Tema1AcceptanceTests(unittest.TestCase):
         self.assertIn("Coordonator Cluj", coord_names)
         self.assertNotIn("Voluntar Example", coord_names)
 
-        # 2. Expenses: VOLUNTAR submits -> COORDONATOR sees masked IBAN & approves -> FINANCIAR sees full IBAN & pays
-        r_exp = self.client.post(
-            "/platform/expenses",
-            headers=vol_h,
-            json={
-                "amount": 120.5,
-                "description": "Materiale atelier",
-                "iban": "RO49AAAA1B31007593840000",
-                "branch": "CLUJ_NAPOCA",
-            },
-        )
-        self.assertEqual(r_exp.status_code, 201, r_exp.text)
-        claim_id = r_exp.json()["id"]
-
-        coord_list = self.client.get("/platform/expenses", headers=coord_h).json()
-        self.assertEqual(coord_list[0]["iban"], "RO49 **** 0000")
-
-        self.assertEqual(
-            self.client.patch(f"/platform/expenses/{claim_id}/approve", headers=coord_h).status_code,
-            200,
-        )
-
-        fin_list = self.client.get("/platform/expenses", headers=fin_h).json()
-        self.assertEqual(fin_list[0]["iban"], "RO49AAAA1B31007593840000")
-        self.assertEqual(
-            self.client.patch(f"/platform/expenses/{claim_id}/pay", headers=fin_h).status_code,
-            200,
-        )
-
-        # Self-approval is blocked (403)
-        r_admin_exp = self.client.post(
-            "/platform/expenses",
-            headers=admin_h,
-            json={"amount": 50, "description": "Test self", "iban": "RO49AAAA1B31007593841111"},
-        )
-        self.assertEqual(
-            self.client.patch(
-                f"/platform/expenses/{r_admin_exp.json()['id']}/approve", headers=admin_h
-            ).status_code,
-            403,
-        )
-
-        # 3. EDITOR_CURS creates course & assigns role; PARTICIPANT completes idempotently (+20 pts)
-        r_crs = self.client.post(
-            "/platform/courses",
-            headers=ed_curs_h,
-            json={"title": "CubeSat 101", "description": "Intro", "branch": "CLUJ_NAPOCA"},
-        )
-        self.assertEqual(r_crs.status_code, 201, r_crs.text)
-        crs_id = r_crs.json()["id"]
-        self.assertEqual(
-            self.client.post(
-                f"/platform/courses/{crs_id}/roles",
-                headers=ed_curs_h,
-                json={"userId": part_u["id"], "courseRole": "STUDENT"},
-            ).status_code,
-            201,
-        )
-        r_done1 = self.client.post(f"/platform/courses/{crs_id}/complete", headers=part_h)
-        r_done2 = self.client.post(f"/platform/courses/{crs_id}/complete", headers=part_h)
-        self.assertTrue(r_done1.json()["created"])
-        self.assertFalse(r_done2.json()["created"])
-
-        # 4. EDITOR_STIRI drafts -> reviews -> publishes news
-        r_news = self.client.post(
-            "/platform/news",
-            headers=ed_stiri_h,
-            json={"title": "ROSPIN-SAT-1 Update", "body": "Lansare programată."},
-        )
-        self.assertEqual(r_news.status_code, 201)
-        art_id = r_news.json()["id"]
-        self.assertEqual(len(self.client.get("/platform/news", headers=part_h).json()), 0)
-        self.client.patch(f"/platform/news/{art_id}/status", headers=ed_stiri_h, json={"status": "PUBLISHED"})
-        self.assertEqual(len(self.client.get("/platform/news", headers=part_h).json()), 1)
-
-        # 5. COORDONATOR creates event; STAFF_EVENIMENT scans QR -> +15 pts idempotently
+        # 2. COORDONATOR creates event; STAFF_EVENIMENT scans QR -> +15 pts idempotently
         r_ev = self.client.post(
             "/platform/events",
             headers=coord_h,
@@ -482,17 +403,15 @@ class Tema1AcceptanceTests(unittest.TestCase):
         self.assertEqual(r_chk.status_code, 200)
         self.assertTrue(r_chk.json()["pointsAwarded"])
 
-        # 6. PARTICIPANT solves space quiz (+10 pts) -> total balance 20 + 15 + 10 = 45
-        r_q = self.client.post(
-            "/platform/games/space-quiz",
-            headers=part_h,
-            json={"quizId": "legea-78", "answer": "78/2014"},
-        )
-        self.assertEqual(r_q.status_code, 200)
-        self.assertTrue(r_q.json()["correct"] and r_q.json()["pointsAwarded"])
-
+        # 3. Total balance: 15 (event)
         bal = self.client.get("/points/me/balance", headers=part_h).json()["balance"]
-        self.assertEqual(bal, 45)
+        self.assertEqual(bal, 15)
+
+        # 4. Removed endpoints return 404
+        self.assertEqual(self.client.get("/platform/expenses", headers=admin_h).status_code, 404)
+        self.assertEqual(self.client.get("/platform/news", headers=admin_h).status_code, 404)
+        self.assertEqual(self.client.get("/platform/games/space-quiz", headers=admin_h).status_code, 404)
+        self.assertEqual(self.client.get("/platform/courses", headers=admin_h).status_code, 404)
 
 
 if __name__ == "__main__":

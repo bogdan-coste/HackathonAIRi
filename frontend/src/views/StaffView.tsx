@@ -9,7 +9,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import {
   Check,
-  ChevronDown,
   Download,
   FileText,
   Hourglass,
@@ -63,6 +62,9 @@ import {
 } from '../lib/labels'
 import { sceneChannels } from '../lib/scene-director'
 
+const VOLUNTEER_PAGE_SIZE = 20
+const REGISTRY_PAGE_SIZE = 10
+
 function useDebounced<T>(value: T, delay = 320): T {
   const [debounced, setDebounced] = useState(value)
   useEffect(() => {
@@ -78,10 +80,16 @@ export function StaffView() {
   const toast = useToast()
 
   const [volunteerQuery, setVolunteerQuery] = useState('')
-  const [volunteerLimit, setVolunteerLimit] = useState(20)
+  const [volunteerLimit, setVolunteerLimit] = useState(VOLUNTEER_PAGE_SIZE)
   const [selectedId, setSelectedId] = useState<number | null>(null)
   const [registryQuery, setRegistryQuery] = useState('')
+  const [registryVisible, setRegistryVisible] = useState(REGISTRY_PAGE_SIZE)
   const [showAdd, setShowAdd] = useState(false)
+
+  const volunteerScrollRef = useRef<HTMLDivElement>(null)
+  const volunteerSentinelRef = useRef<HTMLDivElement>(null)
+  const registryScrollRef = useRef<HTMLDivElement>(null)
+  const registrySentinelRef = useRef<HTMLDivElement>(null)
 
   const debouncedVolunteer = useDebounced(volunteerQuery)
   const debouncedRegistry = useDebounced(registryQuery, 420)
@@ -102,6 +110,32 @@ export function StaffView() {
   )
 
   const volunteers = useMemo(() => volunteerList.data ?? [], [volunteerList.data])
+  const hasMoreVolunteers = volunteers.length >= volunteerLimit
+
+  useEffect(() => {
+    setVolunteerLimit(VOLUNTEER_PAGE_SIZE)
+    if (volunteerScrollRef.current) {
+      volunteerScrollRef.current.scrollTop = 0
+    }
+  }, [debouncedVolunteer])
+
+  useEffect(() => {
+    if (!hasMoreVolunteers || volunteerList.loading) return
+    const root = volunteerScrollRef.current
+    const sentinel = volunteerSentinelRef.current
+    if (!root || !sentinel) return
+
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((entry) => entry.isIntersecting)) {
+          setVolunteerLimit((value) => value + VOLUNTEER_PAGE_SIZE)
+        }
+      },
+      { root, rootMargin: '100px' },
+    )
+    observer.observe(sentinel)
+    return () => observer.disconnect()
+  }, [hasMoreVolunteers, volunteerList.loading, volunteers.length])
 
   const selected = useMemo(() => {
     if (volunteers.length === 0) return null
@@ -111,10 +145,44 @@ export function StaffView() {
   const registry = useResource<GeneratedDocumentPublic[] | DocumentSearchResult[]>(
     () =>
       debouncedRegistry
-        ? documents.search(token ?? '', debouncedRegistry)
+        ? documents.search(token ?? '', debouncedRegistry, 200)
         : documents.list(token ?? ''),
     `registry:${token}:${debouncedRegistry}`,
   )
+
+  const registryDocs = useMemo(() => registry.data ?? [], [registry.data])
+  const visibleRegistryDocs = useMemo(
+    () => registryDocs.slice(0, registryVisible),
+    [registryDocs, registryVisible],
+  )
+  const hasMoreRegistryDocs = registryVisible < registryDocs.length
+
+  useEffect(() => {
+    setRegistryVisible(REGISTRY_PAGE_SIZE)
+    if (registryScrollRef.current) {
+      registryScrollRef.current.scrollTop = 0
+    }
+  }, [debouncedRegistry])
+
+  useEffect(() => {
+    if (!hasMoreRegistryDocs) return
+    const root = registryScrollRef.current
+    const sentinel = registrySentinelRef.current
+    if (!root || !sentinel) return
+
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((entry) => entry.isIntersecting)) {
+          setRegistryVisible((current) =>
+            Math.min(current + REGISTRY_PAGE_SIZE, registryDocs.length),
+          )
+        }
+      },
+      { root, rootMargin: '120px' },
+    )
+    observer.observe(sentinel)
+    return () => observer.disconnect()
+  }, [hasMoreRegistryDocs, registryDocs.length, visibleRegistryDocs.length])
 
   const hours = useResource<VolunteerHoursSummary | null>(
     () =>
@@ -223,62 +291,64 @@ export function StaffView() {
               <EmptyState title={t('demo_empty')} />
             ) : null}
 
-            <ul className="flex max-h-[26rem] flex-col gap-1.5 overflow-y-auto pr-1">
-              {volunteers.map((volunteer) => {
-                const active = volunteer.id === selected?.id
-                return (
-                  <li key={volunteer.id}>
-                    <button
-                      type="button"
-                      onClick={() => setSelectedId(volunteer.id)}
-                      aria-pressed={active}
-                      className={cx(
-                        'flex w-full items-start gap-3 rounded-[10px] border px-3 py-2.5 text-left transition-colors duration-150',
-                        active
-                          ? 'border-orb/40 bg-orb/[0.07]'
-                          : 'border-white/8 bg-white/[0.02] hover:border-white/18',
-                      )}
-                    >
-                      <span className="mt-0.5 grid size-7 shrink-0 place-items-center rounded-full border border-white/12 bg-white/[0.05] font-mono text-[0.56rem] text-orb">
-                        {volunteer.name.slice(0, 2).toUpperCase()}
-                      </span>
-                      <span className="min-w-0 flex-1">
-                        <span className="flex items-center gap-1.5">
-                          <span className="truncate text-[0.82rem] text-ink">
-                            {volunteer.name}
-                          </span>
-                          {volunteer.is_minor ? (
-                            <span className="shrink-0 rounded-full border border-solar/30 px-1.5 py-px font-mono text-[0.5rem] tracking-[0.1em] text-solar uppercase">
-                              {t('minor_badge')}
+            <div
+              ref={volunteerScrollRef}
+              data-lenis-prevent
+              className="max-h-[26rem] overflow-y-auto overscroll-contain rounded-[12px] border border-white/8 bg-white/[0.015] p-2"
+            >
+              <ul className="flex flex-col gap-1.5">
+                {volunteers.map((volunteer) => {
+                  const active = volunteer.id === selected?.id
+                  return (
+                    <li key={volunteer.id}>
+                      <button
+                        type="button"
+                        onClick={() => setSelectedId(volunteer.id)}
+                        aria-pressed={active}
+                        className={cx(
+                          'flex w-full items-start gap-3 rounded-[10px] border px-3 py-2.5 text-left transition-colors duration-150',
+                          active
+                            ? 'border-orb/40 bg-orb/[0.07]'
+                            : 'border-white/8 bg-white/[0.02] hover:border-white/18',
+                        )}
+                      >
+                        <span className="mt-0.5 grid size-7 shrink-0 place-items-center rounded-full border border-white/12 bg-white/[0.05] font-mono text-[0.56rem] text-orb">
+                          {volunteer.name.slice(0, 2).toUpperCase()}
+                        </span>
+                        <span className="min-w-0 flex-1">
+                          <span className="flex items-center gap-1.5">
+                            <span className="truncate text-[0.82rem] text-ink">
+                              {volunteer.name}
                             </span>
-                          ) : null}
+                            {volunteer.is_minor ? (
+                              <span className="shrink-0 rounded-full border border-solar/30 px-1.5 py-px font-mono text-[0.5rem] tracking-[0.1em] text-solar uppercase">
+                                {t('minor_badge')}
+                              </span>
+                            ) : null}
+                          </span>
+                          <span className="mt-0.5 block truncate font-mono text-[0.6rem] text-ink-3">
+                            @{volunteer.username} · {branchLabel(volunteer.branch)} ·{' '}
+                            {volunteer.roles.map((role) => role.role).join(', ') ||
+                              '—'}
+                          </span>
                         </span>
-                        <span className="mt-0.5 block truncate font-mono text-[0.6rem] text-ink-3">
-                          @{volunteer.username} · {branchLabel(volunteer.branch)} ·{' '}
-                          {volunteer.roles.map((role) => role.role).join(', ') ||
-                            '—'}
-                        </span>
-                      </span>
-                      {active ? (
-                        <Check className="size-4 shrink-0 text-orb" aria-hidden="true" />
-                      ) : null}
-                    </button>
-                  </li>
-                )
-              })}
-            </ul>
-
-            {volunteers.length >= volunteerLimit ? (
-              <Button
-                size="sm"
-                variant="ghost"
-                block
-                icon={<ChevronDown className="size-3.5" aria-hidden="true" />}
-                onClick={() => setVolunteerLimit((value) => value + 20)}
-              >
-                {t('load_more_volunteers')}
-              </Button>
-            ) : null}
+                        {active ? (
+                          <Check className="size-4 shrink-0 text-orb" aria-hidden="true" />
+                        ) : null}
+                      </button>
+                    </li>
+                  )
+                })}
+              </ul>
+              {hasMoreVolunteers ? (
+                <div
+                  ref={volunteerSentinelRef}
+                  className="flex items-center justify-center py-2"
+                >
+                  <Spinner label={t('loading')} />
+                </div>
+              ) : null}
+            </div>
           </div>
         </Panel>
 
@@ -372,20 +442,34 @@ export function StaffView() {
             <Spinner label={t('loading')} />
           ) : null}
 
-          {!registry.loading && (registry.data?.length ?? 0) === 0 ? (
+          {!registry.loading && registryDocs.length === 0 ? (
             <EmptyState title={t('no_docs')} icon={<FileText className="size-5" />} />
           ) : (
-            <ul className="flex flex-col gap-2">
-              {(registry.data ?? []).map((doc) => (
-                <RegistryRow
-                  key={doc.id}
-                  token={token}
-                  doc={doc}
-                  query={debouncedRegistry || undefined}
-                  onChanged={() => registry.reload()}
-                />
-              ))}
-            </ul>
+            <div
+              ref={registryScrollRef}
+              data-lenis-prevent
+              className="max-h-[32rem] overflow-y-auto overscroll-contain rounded-[12px] border border-white/8 bg-white/[0.015] p-2.5"
+            >
+              <ul className="flex flex-col gap-2">
+                {visibleRegistryDocs.map((doc) => (
+                  <RegistryRow
+                    key={doc.id}
+                    token={token}
+                    doc={doc}
+                    query={debouncedRegistry || undefined}
+                    onChanged={() => registry.reload()}
+                  />
+                ))}
+              </ul>
+              {hasMoreRegistryDocs ? (
+                <div
+                  ref={registrySentinelRef}
+                  className="flex items-center justify-center py-2"
+                >
+                  <Spinner label={t('loading')} />
+                </div>
+              ) : null}
+            </div>
           )}
         </div>
       </Panel>

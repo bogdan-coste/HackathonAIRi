@@ -47,17 +47,6 @@ export const CONTRACT_STATUSES = [
 ] as const
 export type ContractStatus = (typeof CONTRACT_STATUSES)[number]
 
-export const NEWS_STATUSES = ['DRAFT', 'REVIEW', 'PUBLISHED'] as const
-export type NewsStatus = (typeof NEWS_STATUSES)[number]
-
-export const EXPENSE_STATUSES = [
-  'SUBMITTED',
-  'APPROVED',
-  'PAID',
-  'REJECTED',
-] as const
-export type ExpenseStatus = (typeof EXPENSE_STATUSES)[number]
-
 /** Roles that unlock the volunteer-management panel. */
 export const STAFF_ROLES: ReadonlySet<Role> = new Set<Role>([
   'ADMIN',
@@ -193,53 +182,6 @@ export interface EventCheckinResult {
   checkinsCount?: number
 }
 
-export interface CourseRoleEntry {
-  userId: number
-  userName: string
-  courseRole: 'INSTRUCTOR' | 'STUDENT'
-}
-
-export interface CoursePublic {
-  id: number
-  title: string
-  description: string
-  branch: Branch | null
-  createdBy: number | null
-  createdAt: string
-  roles: CourseRoleEntry[]
-}
-
-export interface CourseCompleteResult {
-  created?: boolean
-  pointsAwarded?: boolean
-}
-
-export interface NewsPublic {
-  id: number
-  title: string
-  body: string
-  status: NewsStatus
-  authorId: number | null
-  authorName: string | null
-  reviewedBy: number | null
-  publishedAt: string | null
-  createdAt: string
-}
-
-export interface ExpensePublic {
-  id: number
-  userId: number
-  userName: string
-  branch: Branch | null
-  amount: number
-  description: string
-  iban: string
-  status: ExpenseStatus
-  approvedBy: number | null
-  paidBy: number | null
-  createdAt: string
-}
-
 export interface PointTransactionPublic {
   id: number
   userId: number
@@ -277,36 +219,6 @@ export interface MetaConfigResponse {
   roles: Role[]
   minimum_signup_age: number
   demo_mode: boolean
-}
-
-export type QuizId = 'rospin-sat-1' | 'orbita-leo' | 'legea-78'
-
-export interface SpaceQuiz {
-  quizId: QuizId
-  question: string
-  points: number
-}
-
-export interface SpaceQuizResult {
-  correct: boolean
-  pointsAwarded: boolean
-  message?: string
-  transaction?: PointTransactionPublic
-}
-
-export interface ChatTurn {
-  role: 'user' | 'assistant'
-  content: string
-}
-
-export interface ChatResponse {
-  reply: string
-  provider: string | null
-}
-
-export interface ChatStatusResponse {
-  provider: string | null
-  mode: 'llm' | 'fallback'
 }
 
 export interface OnboardingLinkPublic {

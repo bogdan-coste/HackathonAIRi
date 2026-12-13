@@ -45,7 +45,7 @@ export function AuthView() {
   const root = useRef<HTMLDivElement>(null)
   const [signupOpen, setSignupOpen] = useState(false)
 
-  useSmoothScroll()
+  useSmoothScroll(!signupOpen)
   useFlightScroll()
 
   useEffect(() => {

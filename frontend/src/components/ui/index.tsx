@@ -656,11 +656,14 @@ export function Modal({
     document.addEventListener('keydown', onKeyDown)
     const previous = document.activeElement as HTMLElement | null
     panelRef.current?.focus()
-    const { overflow } = document.body.style
+    const prevBodyOverflow = document.body.style.overflow
+    const prevHtmlOverflow = document.documentElement.style.overflow
     document.body.style.overflow = 'hidden'
+    document.documentElement.style.overflow = 'hidden'
     return () => {
       document.removeEventListener('keydown', onKeyDown)
-      document.body.style.overflow = overflow
+      document.body.style.overflow = prevBodyOverflow
+      document.documentElement.style.overflow = prevHtmlOverflow
       previous?.focus?.()
     }
   }, [open, onClose])
@@ -671,7 +674,10 @@ export function Modal({
     width === 'sm' ? 'max-w-md' : width === 'lg' ? 'max-w-3xl' : 'max-w-xl'
 
   return (
-    <div className="fixed inset-0 z-[70] flex items-end justify-center p-0 sm:items-center sm:p-6">
+    <div
+      data-lenis-prevent
+      className="fixed inset-0 z-[70] flex items-end justify-center p-0 sm:items-center sm:p-6"
+    >
       <button
         type="button"
         aria-label="Close"
@@ -701,7 +707,7 @@ export function Modal({
             <X className="size-4" aria-hidden="true" />
           </button>
         </header>
-        <div className="max-h-[min(70vh,40rem)] overflow-y-auto px-5 py-4">
+        <div className="max-h-[min(70vh,40rem)] overflow-y-auto overscroll-contain px-5 py-4">
           {children}
         </div>
         {footer ? (
